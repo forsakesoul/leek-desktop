@@ -1281,3 +1281,19 @@ func TestThePanelSettingsTakeEffectAtOnce(t *testing.T) {
 		t.Errorf("kept %+v", kept.Data)
 	}
 }
+
+// The question is that of what was asked about, whatever else was drawn.
+func TestAQuestionReadsAsAsked(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.mainView, 980, 600)
+	for _, code := range []string{"sh000001", "hk00700"} {
+		a.remove("all", code)
+		tt.Advance(time.Second)
+		want := "Remove " + look.Alias(code, a.data.Aliases[code]) + "?"
+		if !tt.HasText(want) {
+			t.Errorf("no %q in %q", want, tt.Texts())
+		}
+		a.edit.asking.Set(false)
+		tt.Advance(time.Second)
+	}
+}

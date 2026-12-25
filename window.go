@@ -1075,14 +1075,17 @@ func (a *app) dialogs(l look.Look) {
 	e := &a.edit
 	w := l.Words()
 	// Not Destructive: that is drawn in red.
-	question := ""
-	if e.question != nil {
-		question = e.question(l)
-	}
-	ui.AlertDialog(e.asking, question, "",
-		ui.AlertButton{Label: w.Cancel},
-		ui.AlertButton{Label: w.Confirm, OnClick: func() { e.confirm() }},
-	)
+	// The question is no signal: it is read again as the dialog opens.
+	ui.Dynamic(func() {
+		question := ""
+		if e.asking.Get() && e.question != nil {
+			question = e.question(l)
+		}
+		ui.AlertDialog(e.asking, question, "",
+			ui.AlertButton{Label: w.Cancel},
+			ui.AlertButton{Label: w.Confirm, OnClick: func() { e.confirm() }},
+		)
+	})
 	ui.Dialog(e.naming, func(panel ui.Element) {
 		label := e.nameHint(w)
 		panel.Label(label).Style(s.Width(300), s.Gap(10))

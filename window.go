@@ -1287,7 +1287,7 @@ func (a *app) mainView() {
 	a.useTheme(c)
 	e := &a.edit
 	// Only a change of this width lays the window out again, not every stock
-	// or chart chosen: the slider of the settings loses its drag to that.
+	// or chart chosen: the keyboard would lose its place to that.
 	size := c.Size()
 	side := ui.NewMemo(func() float32 {
 		data, width := a.saved.Get(), size.Get().Width

@@ -334,3 +334,44 @@ func TestTheKeysStayPutBesideAChart(t *testing.T) {
 		t.Error("the list does not get its trend back")
 	}
 }
+
+// Beside a chart the stock and the period change under an open dialog, which
+// widens and narrows the detail: the slider in hand is not made anew.
+func TestTheSliderOutlastsTheChartChanging(t *testing.T) {
+	a, _, _ := charting(t)
+	a.onMain = func(func()) {}
+	tt := ui.NewTester(a.mainView, 980, 700)
+	a.edit.period.Set(daily)
+	a.openSettings()
+	tt.Advance(time.Second)
+	slider, ok := tt.AccessByRole(ui.RoleSlider, "Opacity")
+	done, ok2 := tt.AccessByRole(ui.RoleButton, "Done")
+	if !ok || !ok2 {
+		t.Fatal(tt.Texts())
+	}
+	r := slider.Bounds
+	at := func(f float32) ui.Point { return ui.Point{X: r.X + 10 + f*(r.W-20), Y: r.Y + r.H/2} }
+	tt.Press(at(1), 0)
+	faded := a.data.Faded()
+	for i, change := range []func(){
+		func() { a.edit.selected.Set("hk00700") },
+		func() { a.edit.period.Set(weekly) },
+		func() { a.edit.selected.Set("110022") }, // no chart: the detail narrows
+		func() { a.edit.selected.Set("usr_aapl") },
+		func() { a.edit.period.Set(live) },
+		func() { a.drawn.Set(a.drawn.Peek() + 1) },
+		a.update,
+	} {
+		change()
+		tt.Advance(100 * time.Millisecond)
+		tt.MoveTo(at(.9 - float32(i)/10))
+		tt.Frame()
+		now, _ := tt.AccessByRole(ui.RoleSlider, "Opacity")
+		button, _ := tt.AccessByRole(ui.RoleButton, "Done")
+		if now.ID != slider.ID || button.ID != done.ID || a.data.Faded() <= faded {
+			t.Fatalf("after change %d: slider %v, done %v, faded %d after %d", i, now.ID == slider.ID, button.ID == done.ID, a.data.Faded(), faded)
+		}
+		faded = a.data.Faded()
+	}
+	tt.Release(at(.3))
+}

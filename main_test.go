@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	"io"
 	"maps"
@@ -114,7 +115,9 @@ func TestVeiledShowsNothingOfMarkets(t *testing.T) {
 		t.Helper()
 		tt.Frame()
 		noneRevealing(t, where, tt.Texts())
-		if n := redOrGreen(tt.Image()); n > fringe {
+		img := tt.Image()
+		logHits(t, where, img)
+		if n := redOrGreen(img); n > fringe {
 			t.Errorf("%s: %d red or green pixels", where, n)
 		}
 	}
@@ -965,4 +968,25 @@ func TestHidingBringsBackWhatWasOpen(t *testing.T) {
 			t.Errorf("plain title %q", a.title())
 		}
 	})
+}
+
+// logHits is temporary: which pixels of a veiled view count as red or green.
+func logHits(t *testing.T, where string, img *image.RGBA) {
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			one := img.SubImage(image.Rect(x, y, x+1, y+1)).(*image.RGBA)
+			if redOrGreen(one) == 0 {
+				continue
+			}
+			var around []string
+			for dy := -1; dy <= 1; dy++ {
+				for dx := -2; dx <= 2; dx++ {
+					c := img.RGBAAt(x+dx, y+dy)
+					around = append(around, fmt.Sprintf("%02x%02x%02x", c.R, c.G, c.B))
+				}
+			}
+			t.Logf("HIT %s (%d,%d) %v", where, x, y, around)
+		}
+	}
 }

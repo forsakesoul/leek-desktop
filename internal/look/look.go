@@ -62,6 +62,8 @@ type Words struct {
 	PrevCode, NextCode, StepKeys                     string
 	ExportLogs                                       string
 	Back, HideList, ShowList, ChartRow               string
+	// Of a coin, plain only.
+	Dollar, SinceEight, AtEight, TapToAdd string
 	// Of a rise and a fall, plain only.
 	Tones     string
 	ToneNames [3]string
@@ -88,6 +90,7 @@ var plainWords = Words{
 	PrevCode: "上一只", NextCode: "下一只", StepKeys: "菜单栏上一只 / 下一只",
 	ExportLogs: "导出日志",
 	Back:       "返回", HideList: "收起列表", ShowList: "展开列表", ChartRow: "走势图",
+	Dollar: "美元", SinceEight: "较 8 点", AtEight: "8 点价", TapToAdd: "点一下添加",
 	Tones: "涨跌色", ToneNames: [3]string{"红涨绿跌", "绿涨红跌", "不上色"},
 }
 
@@ -376,6 +379,9 @@ func (l Look) Row(q quote.Quote, alias string) Row {
 			r.Sub = l.Status(q)
 		}
 	}
+	if !l.Veiled && quote.IsCoin(q.Code) {
+		r.Sub = l.Ticker(q.Code)
+	}
 	if q.Price <= 0 {
 		return r
 	}
@@ -466,6 +472,18 @@ func (l Look) Found(m quote.Match) string {
 }
 
 func (l Look) Add() string { return l.pick("添加", "Add") }
+
+// Ticker is what a coin is known by: BTC.
+func (l Look) Ticker(code string) string { return strings.ToUpper(strings.TrimPrefix(code, "cc_")) }
+
+// Chip offers a coin, by its name too where that says more than the ticker.
+func (l Look) Chip(m quote.Match) string {
+	switch m.Code {
+	case "cc_btc", "cc_eth", "cc_xrp", "cc_doge":
+		return m.Name + " " + l.Ticker(m.Code)
+	}
+	return l.Ticker(m.Code)
+}
 
 // OnExchange and OffExchange tell the two ways one fund is bought apart.
 // Veiled the two already read as a service and a job.

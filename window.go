@@ -1169,10 +1169,7 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 				}, gain)
 			})
 		})
-	}).SelectionColor(colorSel).Select(a.edit.selected).RowLabel(func(code string) string {
-		r := l.Row(quoteOf(a.prices.Peek(), code), a.saved.Peek().Aliases[code])
-		return r.Name + " " + r.Price + " " + r.Change
-	}).OnActivate(a.tap).Reorder(func(rows []int, to int) {
+	}).SelectionColor(colorSel).Select(a.edit.selected).OnActivate(a.tap).Reorder(func(rows []int, to int) {
 		a.move(filter, rows, to)
 		a.edit.selected.Set(a.edit.opened.Peek()) // the drag marked its row
 	}).Label(w.List).Style(s.Grow(1), s.MinHeight(0))
@@ -1304,7 +1301,11 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 				quoted(func(_ quote.Quote, r look.Row) {
 					ui.Text(r.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), oneRow)
 					line := r.Status
-					if !l.Veiled {
+					switch {
+					case l.Veiled:
+					case quote.IsCoin(code):
+						line = l.Ticker(code) + " · " + w.Dollar + " · " + line
+					default:
 						line = code + " · " + line
 					}
 					ui.Text(line).Style(muted, digits)
@@ -1316,7 +1317,13 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 		})
 		quoted(func(_ quote.Quote, r look.Row) {
 			ui.Text(r.Price).Style(s.FontSize(26), s.FontWeight(s.Semibold), s.Margin(8, 0, 0), digits)
-			ui.Text(r.Delta).Style(digits, s.TextColor(toned(r.Tone)))
+			ui.Row().Style(across, s.Gap(8), s.Wrap(true)).Children(func() {
+				ui.Text(r.Delta).Style(digits, s.TextColor(toned(r.Tone)))
+				// A coin changes from a time of day, not from a close.
+				if quote.IsCoin(code) && !l.Veiled {
+					ui.Text(w.SinceEight).Style(muted)
+				}
+			})
 		})
 		if quote.HasMinutes(code) || quote.HasCandles(code) {
 			ui.Row().Style(s.Align(s.Center), s.Margin(6, 0, 0), s.Shrink(0)).Children(func() {
@@ -1340,7 +1347,11 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 						a.drawn.Get()
 						a.candleChart(l, code, q, period, width)
 					} else if series := a.series.Get()[code]; len(series.Prices) > 1 {
-						bigChart(l, series, q.Decimals, r.Line, a.edit.hover)
+						base := l.Baseline(series.Prev, q.Decimals)
+						if quote.IsCoin(code) && !l.Veiled {
+							base = w.AtEight + " " + l.Value(series.Prev, q.Decimals)
+						}
+						bigChart(l, series, q.Decimals, r.Line, a.edit.hover, base)
 					} else {
 						ui.Text(w.NoSeries).Style(muted)
 					}
@@ -1359,6 +1370,17 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 							ui.Text(label).Style(s.TextColor(s.Palette.TextMuted))
 							ui.Text(l.Value(v, q.Decimals)).Style(digits)
 						})
+					}
+					if quote.IsCoin(code) {
+						// What it opened at is all but the price at eight.
+						base := w.AtEight
+						if l.Veiled {
+							base = w.Prev
+						}
+						stat(base, q.DayClose)
+						stat(w.High, q.High)
+						stat(w.Low, q.Low)
+						return
 					}
 					stat(w.Open, q.Open)
 					stat(w.High, q.High)
@@ -1389,6 +1411,26 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 			}
 			ui.Button(w.Rename).Key("rename").OnClick(func() { a.rename(code) }).Style(small)
 			ui.Button(w.Remove).Key("remove").OnClick(func() { a.remove(filter, code) }).Style(small)
+		})
+	})
+}
+
+// coinsToAdd is the coins not listed yet, to add with a click.
+func (a *app) coinsToAdd(l look.Look) {
+	ui.Dynamic(func() {
+		listed := a.saved.Get().Stocks
+		left := slices.DeleteFunc(quote.Coins(), func(m quote.Match) bool { return slices.Contains(listed, m.Code) })
+		if len(left) == 0 {
+			return
+		}
+		divider()
+		ui.Column().Style(s.Padding(10, 18, 14), s.Gap(6), s.Shrink(0)).Children(func() {
+			ui.Text(l.Words().TapToAdd).Style(muted)
+			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+				for _, m := range left {
+					ui.Button(l.Chip(m)).Key("coin-" + m.Code).OnClick(func() { a.addStock(m) }).Style(small)
+				}
+			})
 		})
 	})
 }
@@ -1622,6 +1664,9 @@ func (a *app) listPane(c *ui.Context, l look.Look, filter string, show func() pa
 		a.totals(l)
 		a.searchResults(l, filter)
 		a.list(l, filter, shape)
+		if filter == "crypto" && !l.Veiled {
+			a.coinsToAdd(l)
+		}
 	})
 }
 

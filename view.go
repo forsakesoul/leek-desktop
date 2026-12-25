@@ -70,7 +70,7 @@ func spark(series quote.Series, tone look.Tone, width float32) {
 }
 
 // bigChart is the chart of the detail, with a reading under the pointer.
-func bigChart(l look.Look, series quote.Series, decimals int, tone look.Tone, at *ui.Signal[int]) {
+func bigChart(l look.Look, series quote.Series, decimals int, tone look.Tone, at *ui.Signal[int], baseline string) {
 	xs, ys, prev := scale(series)
 	n := len(series.Prices)
 	describe := func(i int) string {
@@ -109,6 +109,6 @@ func bigChart(l look.Look, series quote.Series, decimals int, tone look.Tone, at
 	}).Label(l.Words().Chart).Style(s.Height(120), s.Shrink(0))
 	ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
 		ui.Text(look.Clock(series.Times[0])).Style(muted, digits)
-		ui.Text(l.Baseline(series.Prev, decimals)).Style(muted, digits)
+		ui.Text(baseline).Style(muted, digits)
 	})
 }

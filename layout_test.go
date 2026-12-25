@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -335,4 +336,20 @@ func TestTheChartIsPutAway(t *testing.T) {
 	if _, ok := tt.Find("Chart"); ok {
 		t.Errorf("a fund: %q", tt.Texts())
 	}
+}
+
+// What a reader is told of a row follows the quotes.
+func TestARowReadsItsNewPrice(t *testing.T) {
+	a, tt, _ := window(t, wideW)
+	tickPrices(a)
+	tt.Advance(time.Second)
+	for _, n := range tt.AccessAll() {
+		if n.Role == ui.RoleListItem && strings.Contains(n.Name, "core/gzmt") {
+			if !strings.Contains(n.Name, "1,532.44") {
+				t.Errorf("reads %q", n.Name)
+			}
+			return
+		}
+	}
+	t.Errorf("no row: %+v", tt.AccessAll())
 }

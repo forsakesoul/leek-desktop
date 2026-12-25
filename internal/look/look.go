@@ -56,6 +56,9 @@ type Words struct {
 	Floating, KeepOnTop, KeepOnTopNote, Unpin                  string
 	Opacity, OpacityNote, Shortcuts, ShowKey, General, AtLogin string
 	Themes                                                     [4]string // in the order offered
+	// Of a rise and a fall, plain only.
+	Tones     string
+	ToneNames [3]string
 }
 
 var plainWords = Words{
@@ -74,6 +77,7 @@ var plainWords = Words{
 	Floating: "浮窗", KeepOnTop: "固定在最前面", KeepOnTopNote: "切换桌面和全屏时也在", Unpin: "取消固定",
 	Opacity: "不透明度", OpacityNote: "鼠标停上去会恢复清晰", Shortcuts: "快捷键", ShowKey: "显示 / 收起浮窗", General: "通用", AtLogin: "开机自动启动",
 	Themes: [4]string{"蓝灰", "石墨", "纸墨", "终端"},
+	Tones:  "涨跌色", ToneNames: [3]string{"红涨绿跌", "绿涨红跌", "不上色"},
 }
 
 var veiledWords = Words{

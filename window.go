@@ -73,6 +73,7 @@ type editor struct {
 	settings         *ui.Signal[bool]
 	appearance       *ui.Signal[int]
 	mode             *ui.Signal[int]
+	tones            *ui.Signal[int]
 	protect          *ui.Signal[bool]
 	pinned           *ui.Signal[bool]
 	opacity          *ui.Signal[float64] // in percent
@@ -98,7 +99,7 @@ func newEditor() editor {
 		asking:      ui.NewSignal(false), naming: ui.NewSignal(false), name: ui.NewSignal(""),
 		settings: ui.NewSignal(false), appearance: ui.NewSignal(0), protect: ui.NewSignal(true),
 		hideKey: ui.NewSignal(ui.KeyShortcut{}), lookKey: ui.NewSignal(ui.KeyShortcut{}), showKey: ui.NewSignal(ui.KeyShortcut{}),
-		mode: ui.NewSignal(0), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
+		mode: ui.NewSignal(0), tones: ui.NewSignal(0), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
 		loginNote: ui.NewSignalFunc(say(nil), nil), updateNote: ui.NewSignalFunc(say(nil), nil),
 	}
 }
@@ -549,6 +550,7 @@ func (a *app) openSettings() {
 	e.lookKey.Set(toggle)
 	e.showKey.Set(show)
 	e.mode.Set(max(0, slices.Index(modes, a.data.Mode)))
+	e.tones.Set(max(0, slices.Index(tones, a.data.Tones)))
 	e.pinned.Set(a.data.Pinned)
 	e.opacity.Set(float64(100 - a.data.Faded()))
 	e.atLogin.Set(mygo.App.OpenAtLogin())
@@ -696,6 +698,14 @@ func (a *app) settingsDialog(l look.Look) {
 						a.applyMode()
 					})
 				})
+				// Veiled nothing has such a color, and the row would tell of it.
+				if !l.Veiled {
+					row(w.Tones, "", func() {
+						ui.Segmented(e.tones, w.ToneNames[:]...).Label(w.Tones).OnChange(func() {
+							a.save(func(d *store.Data) error { d.Tones = tones[e.tones.Peek()]; return nil })
+						})
+					})
+				}
 				ui.Text(w.Theme)
 				ui.Dynamic(func() { a.themeCards(w) })
 				heading(w.Floating)

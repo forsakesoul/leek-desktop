@@ -66,9 +66,28 @@ var themes = func(name string) (light, dark *ui.Theme) {
 	return themeOf(p[0], false), themeOf(p[1], true)
 }
 
-// useTheme keeps a window in the theme chosen, as it is changed.
+// tones are the colors of a rise and a fall offered, the default first.
+var tones = []string{"", "green", "none"}
+
+// tinted is t with those colors as chosen. Both looks take it: veiled, nothing
+// is drawn in them.
+func tinted(t ui.Theme, tone string) *ui.Theme {
+	switch tone {
+	case "green":
+		t.Danger, t.Success = t.Success, t.Danger
+	case "none":
+		t.Danger, t.Success = t.Text, t.Text
+	}
+	return &t
+}
+
+// useTheme keeps a window in the theme and colors chosen, as they are changed.
 func (a *app) useTheme(c *ui.Context) {
-	ui.Effect(func() { c.SetThemes(themes(a.saved.Get().Theme)) })
+	ui.Effect(func() {
+		data := a.saved.Get()
+		light, dark := themes(data.Theme)
+		c.SetThemes(tinted(*light, data.Tones), tinted(*dark, data.Tones))
+	})
 }
 
 // applyMode sets the light or dark of the whole app, menus and dialogs too.

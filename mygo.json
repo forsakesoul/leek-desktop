@@ -1,0 +1,7 @@
+{
+  "name": "Pulse",
+  "identifier": "dev.pulse.desktop",
+  "version": "0.0.1",
+  "out": "build",
+  "resources": ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+}

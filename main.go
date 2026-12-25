@@ -1,0 +1,576 @@
+// Leek-desktop shows quotes in the menu bar, and can look like a service
+// monitor instead.
+package main
+
+import (
+	_ "embed"
+	"flag"
+	"io"
+	"log"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
+	"github.com/egoist/mygo/ui"
+
+	"leek-desktop/internal/alert"
+	"leek-desktop/internal/look"
+	"leek-desktop/internal/quote"
+	"leek-desktop/internal/store"
+	"leek-desktop/internal/vscode"
+)
+
+const (
+	panelWidth  = 344
+	panelHeight = 470
+	hideKey     = "Ctrl+Alt+H"
+	lookKey     = "Ctrl+Alt+M"
+	ratesEvery  = time.Hour
+	ratesRetry  = 10 * time.Minute
+	ratesFile   = "rates.json"
+)
+
+// trayIcon is black on transparent for macOS to tint, two pixels a point.
+//
+//go:embed assets/tray.png
+var trayIcon []byte
+
+// Set by the smoke build, to run the app against a broken network.
+var (
+	transport = http.RoundTripper(netproxy.Transport())
+	// A focusable panel closes at once unless the user opened it.
+	focusable = true
+	onReady   = func(*app) {}
+	onNotify  = func(title, body string, err error) {}
+)
+
+// say is a message still to be put into the words of a look.
+type say func(look.Look) string
+
+func saying(err error) say { return func(l look.Look) string { return l.Error(err) } }
+
+// app is read and changed on the main thread only.
+type app struct {
+	quotes *quote.Store
+	data   *store.Store
+
+	// What the views show.
+	saved   *ui.Signal[store.Data] // a copy of data's
+	prices  *ui.Signal[map[string]quote.Quote]
+	series  *ui.Signal[map[string]quote.Series]
+	rates   *ui.Signal[quote.Rates]
+	problem *ui.Signal[say] // why changes are not on disk, nil if they are
+	taken   *ui.Signal[say] // a shortcut that could not be had
+
+	edit editor
+
+	tray    *mygo.Tray
+	panel   *mygo.Window // nil while closed
+	window  *mygo.Window // nil while closed
+	timer   *time.Timer
+	release func() // of Power.KeepRunning, nil while idle
+	// onMain runs a function on the main thread.
+	onMain func(func())
+
+	// Set by the hide shortcut, with what to bring back.
+	hidden, restorePanel, restoreWindow bool
+
+	shortcuts []string        // registered
+	fetching  map[string]bool // series being asked for
+	minutes   minuteCache
+	slot      chan struct{} // one request for a series at a time
+	abbrTried map[string]bool
+
+	settingsPath string // VS Code's, to import from
+	picking      bool   // the system's file dialog is up
+
+	judge alert.Judge
+	muted *ui.Signal[bool] // notifications do not get through
+
+	ratesAsked    time.Time
+	fetchingRates bool
+}
+
+func newApp(quotes *quote.Store, data *store.Store) *app {
+	a := &app{
+		quotes: quotes, data: data, edit: newEditor(),
+		saved:        ui.NewSignalFunc(data.Clone(), nil),
+		prices:       ui.NewSignalFunc(map[string]quote.Quote{}, nil),
+		series:       ui.NewSignalFunc(map[string]quote.Series{}, nil),
+		rates:        ui.NewSignalFunc(quote.Rates{}, nil),
+		problem:      ui.NewSignalFunc(say(nil), nil),
+		muted:        ui.NewSignal(false),
+		taken:        ui.NewSignalFunc(say(nil), nil),
+		onMain:       mygo.RunOnMain,
+		settingsPath: vscode.DefaultPath(),
+		fetching:     map[string]bool{}, slot: make(chan struct{}, 1), abbrTried: map[string]bool{},
+	}
+	if data.Broken != nil {
+		a.problem.Set(saying(data.Broken))
+	}
+	a.prices.Set(a.latest())
+	a.readMinutes()
+	var rates quote.Rates
+	if data.ReadCache(ratesFile, &rates) {
+		a.rates.Set(rates)
+	}
+	a.edit.selected.Set(data.MenuBar) // what the detail opens on
+	return a
+}
+
+// look is the look chosen, as the menu bar and native menus show it.
+func (a *app) look() look.Look { return look.Look{Veiled: !a.data.Plain} }
+
+// viewLook is the look of a window: holding Option shows what is real for as
+// long as the window has the keyboard.
+func (a *app) viewLook(c *ui.Context) look.Look {
+	data := a.saved.Get()
+	peek := c.Modifiers()&ui.Alt != 0 && c.WindowActive().Get()
+	return look.Look{Veiled: !data.Plain && !peek}
+}
+
+// latest is what is known of everything listed.
+func (a *app) latest() map[string]quote.Quote {
+	codes := a.data.Codes()
+	out := make(map[string]quote.Quote, len(codes))
+	for _, q := range a.quotes.Snapshot(codes) {
+		out[q.Code] = q
+	}
+	return out
+}
+
+// quoteOf is the quote of code, or a blank one before the first answer.
+func quoteOf(prices map[string]quote.Quote, code string) quote.Quote {
+	if q, ok := prices[code]; ok {
+		return q
+	}
+	return quote.Quote{Code: code, Name: code}
+}
+
+func (a *app) title() string {
+	switch {
+	case a.hidden:
+		return ""
+	case a.data.MenuBar == "":
+		return look.AppName
+	}
+	return a.look().Tray(a.quotes.Snapshot([]string{a.data.MenuBar})[0])
+}
+
+func (a *app) retitle() {
+	if a.tray != nil {
+		a.tray.SetTitle(a.title())
+	}
+}
+
+// wake draws the open windows again.
+func (a *app) wake() {
+	for _, w := range []*mygo.Window{a.panel, a.window} {
+		if w != nil {
+			w.Update(func() {})
+		}
+	}
+}
+
+// update shows what the quote store has now.
+func (a *app) update() {
+	a.retitle()
+	prices := a.latest()
+	a.prices.Set(prices)
+	// The price polled anyway carries each series on, a point a minute.
+	series := maps.Clone(a.series.Peek())
+	for code, q := range prices {
+		if next := series[code].Extend(q); len(next.Prices) > 0 {
+			series[code] = next
+		}
+	}
+	a.series.Set(series)
+	a.fetchRates(time.Now())
+	a.checkAlerts(a.quotes.Snapshot(a.data.Codes()))
+	a.wake()
+}
+
+// ratesDue reports whether a holding needs rates and it is time to ask: once
+// an hour, or sooner after a failure.
+func (a *app) ratesDue(now time.Time) bool {
+	if a.fetchingRates || now.Sub(a.ratesAsked) < ratesRetry || now.Sub(a.rates.Peek().Fetched) < ratesEvery {
+		return false
+	}
+	for code := range a.data.Holdings {
+		if c := a.prices.Peek()[code].Currency; c != "" && c != "CNY" {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) fetchRates(now time.Time) {
+	if a.timer == nil || !a.ratesDue(now) {
+		return
+	}
+	a.fetchingRates, a.ratesAsked = true, now
+	go func() {
+		rates, err := a.quotes.Rates()
+		a.onMain(func() { a.gotRates(rates, err) })
+	}()
+}
+
+// gotRates takes in rates. A failure leaves the ones there were.
+func (a *app) gotRates(rates quote.Rates, err error) {
+	a.fetchingRates = false
+	if err != nil {
+		return
+	}
+	a.rates.Set(rates)
+	if err := a.data.WriteCache(ratesFile, rates); err != nil {
+		log.Print(err)
+	}
+	a.wake()
+}
+
+// tick fetches and sets the time of the next one.
+func (a *app) tick() {
+	if a.timer == nil {
+		return // not running, as in most tests
+	}
+	codes := a.data.Codes()
+	a.quotes.Refresh(codes, func() { a.onMain(a.update) })
+	d := quote.Interval(codes, time.Now())
+	if !a.quotes.Loaded(codes) {
+		d = quote.Busy
+	}
+	// App Nap would stretch the 5 seconds, with no window in sight.
+	if d == quote.Busy && a.release == nil {
+		a.release = mygo.Power.KeepRunning("Refreshing")
+	} else if d != quote.Busy && a.release != nil {
+		a.release()
+		a.release = nil
+	}
+	a.fetchSeries()
+	a.timer.Reset(d)
+}
+
+// restore goes back to the backup of a data file that cannot be taken.
+func (a *app) restore() {
+	if err := a.data.Restore(); err != nil {
+		a.edit.note.Set(saying(err))
+		return
+	}
+	a.problem.Set(nil)
+	a.saved.Set(a.data.Clone())
+	a.edit.selected.Set(a.data.MenuBar)
+	a.applyLook()
+	a.applyProtection()
+	if a.look().Veiled {
+		mygo.ClearNotifications()
+	}
+	if a.tray != nil {
+		a.registerShortcuts()
+	}
+	a.update()
+	a.tick()
+	a.backfill()
+}
+
+// backfill looks up, one at a time, the abbreviations of the stocks that
+// have none. A lookup that fails is tried again the next time the app runs.
+func (a *app) backfill() {
+	for _, code := range a.data.Stocks {
+		m := look.Market(code)
+		if m != "a" && m != "hk" || a.data.Aliases[code] != "" || a.abbrTried[code] {
+			continue
+		}
+		a.abbrTried[code] = true
+		go func() {
+			abbr, err := a.quotes.Abbr(code)
+			a.onMain(func() {
+				if err == nil && abbr != "" && a.data.Aliases[code] == "" {
+					if a.data.SetAlias(code, abbr) == nil {
+						a.write()
+					}
+				}
+				a.backfill()
+			})
+		}()
+		return
+	}
+}
+
+func (a *app) toggle() {
+	if a.hidden {
+		a.toggleHidden()
+		if a.panel != nil {
+			return
+		}
+	}
+	if a.panel != nil {
+		a.panel.Close()
+		return
+	}
+	a.panel = mygo.NewFlyout(mygo.FlyoutOptions{
+		Tray:      a.tray,
+		Placement: mygo.PlacementBottom,
+		Gap:       4,
+		Width:     panelWidth,
+		Height:    panelHeight,
+		Focusable: focusable,
+		Shadow:    true,
+		Popover:   true,
+		Content:   ui.View(a.panelView),
+	})
+	a.panel.SetContentProtection(!a.data.Unprotected)
+	a.panel.OnClosed(func() { a.panel = nil })
+	a.fetchSeries()
+}
+
+// open shows the main window. Closing it leaves the app in the menu bar.
+func (a *app) open() {
+	if a.hidden {
+		a.toggleHidden()
+	}
+	if a.window == nil {
+		a.window = mygo.NewWindow(mygo.WindowOptions{
+			Title:             look.AppName,
+			Width:             980,
+			Height:            600,
+			MinWidth:          600,
+			MinHeight:         540,
+			TitleBarStyle:     mygo.TitleBarHiddenInset,
+			ContentProtection: !a.data.Unprotected,
+			Content:           ui.View(a.mainView),
+		})
+		a.window.OnClosed(func() { a.window = nil })
+	} else {
+		a.window.Restore()
+		a.window.Show()
+		a.window.Focus()
+	}
+	mygo.App.Focus() // an app without a Dock icon stays behind otherwise
+	a.fetchSeries()
+}
+
+// toggleHidden puts everything out of sight but a bare menu bar icon, or
+// brings back what was there.
+func (a *app) toggleHidden() {
+	a.hidden = !a.hidden
+	if a.hidden {
+		mygo.ClearNotifications()
+		a.restorePanel = a.panel != nil
+		a.restoreWindow = a.window != nil && a.window.IsVisible()
+		if a.panel != nil {
+			a.panel.Close()
+		}
+		switch {
+		case a.window == nil:
+		case a.picking:
+			// A hidden window keeps its file dialog, which then never comes
+			// back and blocks the next one: closing the window ends it.
+			a.window.Close()
+		default:
+			a.window.Hide()
+		}
+	} else {
+		if a.restoreWindow {
+			a.open()
+		}
+		if a.restorePanel && a.panel == nil {
+			a.toggle()
+		}
+	}
+	a.retitle()
+}
+
+func (a *app) toggleLook() {
+	// Whoever switches has found out how.
+	a.save(func(d *store.Data) error { d.Plain, d.Hint = !d.Plain, false; return nil })
+	a.applyLook()
+	if a.look().Veiled {
+		mygo.ClearNotifications()
+	}
+}
+
+// applyLook puts what is not drawn by the views into the look: the menus
+// and fields of the system follow the app's language.
+func (a *app) applyLook() {
+	// A field filled in while not veiled would stay readable.
+	a.edit.naming.Set(false)
+	// Nor what was typed or picked there.
+	if a.look().Veiled {
+		a.clearSearch()
+		a.edit.note.Set(nil)
+		a.edit.importing.Set(false)
+		a.edit.plan.Set(nil)
+		a.edit.settings.Set(false)
+	}
+	a.edit.holding.Set(false)
+	a.edit.ruling.Set(false)
+	if a.tray == nil {
+		return
+	}
+	if a.look().Veiled {
+		mygo.App.SetLocale("en")
+	} else {
+		mygo.App.SetLocale("zh-CN")
+	}
+	a.retitle()
+}
+
+func (a *app) applyProtection() {
+	for _, w := range []*mygo.Window{a.panel, a.window} {
+		if w != nil {
+			w.SetContentProtection(!a.data.Unprotected)
+		}
+	}
+}
+
+func keyOr(key, fallback string) string {
+	if key == "" {
+		return fallback
+	}
+	return key
+}
+
+// registerShortcuts takes the two global shortcuts anew.
+func (a *app) registerShortcuts() {
+	for _, key := range a.shortcuts {
+		mygo.GlobalShortcut.Unregister(key)
+	}
+	a.shortcuts = nil
+	a.taken.Set(nil)
+	for _, s := range []struct {
+		key string
+		fn  func()
+	}{
+		{keyOr(a.data.HideKey, hideKey), a.toggleHidden},
+		{keyOr(a.data.LookKey, lookKey), func() { a.toggleLook(); a.wake() }},
+	} {
+		if err := mygo.GlobalShortcut.Register(s.key, s.fn); err != nil {
+			log.Print(err)
+			a.taken.Set(func(l look.Look) string { return l.Taken(s.key) })
+			continue
+		}
+		a.shortcuts = append(a.shortcuts, s.key)
+	}
+}
+
+func (a *app) menu() *mygo.Menu {
+	w := a.look().Words()
+	item := func(label string, fn func()) *mygo.MenuItem {
+		return &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { fn() }}
+	}
+	return mygo.NewMenu([]*mygo.MenuItem{
+		item(w.Dashboard, a.open),
+		item(w.OpenPanel, a.toggle),
+		item(w.ToggleLook, func() { a.toggleLook(); a.wake() }),
+		item(w.HideAll, a.toggleHidden),
+		mygo.Separator(),
+		item(w.Quit, mygo.App.Quit),
+	})
+}
+
+func (a *app) ready() {
+	var err error
+	a.tray, err = mygo.NewTray(mygo.TrayOptions{
+		Icon:            trayIcon,
+		IconIsTemplate:  true,
+		ToolTip:         look.AppName,
+		MonospacedTitle: true,
+	})
+	if err != nil {
+		log.Fatal("tray: ", err)
+	}
+	if runtime.GOOS == "linux" {
+		a.tray.SetMenu(a.menu()) // AppIndicator tells nothing of clicks
+	} else {
+		a.tray.OnClick(a.toggle)
+		a.tray.OnRightClick(func() {
+			if a.panel != nil {
+				a.panel.Close()
+			}
+			// Only for this popup, so that clicks keep toggling the panel.
+			a.tray.SetMenu(a.menu())
+			defer a.tray.SetMenu(nil)
+			a.tray.PopUpMenu()
+		})
+	}
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		a.keepMinutes()
+		a.tray.Destroy()
+	})
+	mygo.Power.OnResume(func() { a.onMain(a.tick) })
+	a.timer = time.AfterFunc(time.Hour, func() { a.onMain(a.tick) })
+	a.applyLook()
+	a.registerShortcuts()
+	a.update()
+	a.tick()
+	a.backfill()
+}
+
+// opensAtStart reports whether to show the window unasked: for a problem, or
+// for the hint of a first run, which the veiled look does not show.
+func opensAtStart(s *store.Store) bool { return s.Broken != nil || s.Plain && s.Hint }
+
+// dataDir is what -data names, or else a directory of the user's settings.
+func dataDir(args []string) (string, error) {
+	flags := flag.NewFlagSet("", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	dir := flags.String("data", "", "")
+	// The system may add arguments of its own, which are no concern.
+	_ = flags.Parse(args)
+	if *dir != "" {
+		return *dir, nil
+	}
+	config, err := os.UserConfigDir()
+	return filepath.Join(config, "pulse"), err
+}
+
+func main() {
+	mygo.App.SetName(look.AppName)
+	// Two of them would overwrite each other's data.
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
+	dir, err := dataDir(os.Args[1:])
+	if err != nil {
+		log.Fatal(err)
+	}
+	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+	// The menu bar outlives every window.
+	mygo.App.OnWindowAllClosed(func() {})
+	var a *app
+	mygo.App.OnSecondInstance(func([]string, string) {
+		if a != nil {
+			a.open()
+		}
+	})
+	// A click may be what launched the app, and comes before it is ready.
+	clicked := ""
+	mygo.App.OnNotificationClick(func(id string) {
+		if a == nil {
+			clicked = id
+			return
+		}
+		a.showNotified(id)
+	})
+	mygo.App.WhenReady(func() {
+		data := store.Open(dir)
+		client := &http.Client{Transport: transport}
+		a = newApp(quote.New(client, data.SinaDown(), data.SetSinaDown), data)
+		a.ready()
+		onReady(a)
+		if opensAtStart(data) {
+			a.open()
+		}
+		if clicked != "" {
+			a.showNotified(clicked)
+		}
+	})
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

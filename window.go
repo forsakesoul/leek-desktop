@@ -1,0 +1,1053 @@
+package main
+
+import (
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"leek-desktop/internal/look"
+	"leek-desktop/internal/pnl"
+	"leek-desktop/internal/quote"
+	"leek-desktop/internal/store"
+	"leek-desktop/internal/vscode"
+)
+
+const (
+	searchPause = 300 * time.Millisecond
+	sideWidth   = 168
+	detailWidth = 268
+	wideEnough  = 880 // for the detail beside the list
+)
+
+// editor is the state of the main window.
+type editor struct {
+	filter   *ui.Signal[string] // "all", one of look.Markets, or "g0", "g1"…
+	selected *ui.Signal[string]
+	hover    *ui.Signal[int] // the point of the chart under the pointer
+	note     *ui.Signal[say] // why the last action did nothing
+
+	query   *ui.Signal[string]
+	matches *ui.Signal[[]quote.Match]
+	fund    *ui.Signal[quote.Match] // found by the six digits typed
+	seq     int                     // of the query being typed, to drop late answers
+
+	asking   *ui.Signal[bool]
+	question say // put into words as drawn, so that letting go of Option veils it
+	confirm  func()
+
+	naming   *ui.Signal[bool] // the dialog with one field is open
+	name     *ui.Signal[string]
+	nameHint func(look.Words) string
+	named    func(string)
+
+	holding        *ui.Signal[bool] // the dialog of one holding is open
+	held           string           // its code
+	quantity, cost *ui.Signal[string]
+	holdingNote    *ui.Signal[say]
+
+	importing  *ui.Signal[bool] // the preview of a file to import is open
+	plan       *ui.Signal[*vscode.Plan]
+	importNote *ui.Signal[say] // why there is none
+	takeHeld   *ui.Signal[bool]
+
+	ruling            *ui.Signal[bool] // the dialog of a new rule is open
+	ruled             string           // its code
+	ruleKind, ruleWay *ui.Signal[int]
+	ruleValue         *ui.Signal[string]
+	ruleNote          *ui.Signal[say]
+	alerting          *ui.Signal[bool] // the switch in the settings
+
+	settings         *ui.Signal[bool]
+	appearance       *ui.Signal[int]
+	protect          *ui.Signal[bool]
+	hideKey, lookKey *ui.Signal[ui.KeyShortcut]
+}
+
+func newEditor() editor {
+	return editor{
+		filter: ui.NewSignal("all"), selected: ui.NewSignal(""), hover: ui.NewSignal(-1),
+		note: ui.NewSignalFunc(say(nil), nil), query: ui.NewSignal(""),
+		matches: ui.NewSignalFunc([]quote.Match(nil), nil), fund: ui.NewSignal(quote.Match{}),
+		importing: ui.NewSignal(false), plan: ui.NewSignalFunc((*vscode.Plan)(nil), nil),
+		importNote: ui.NewSignalFunc(say(nil), nil), takeHeld: ui.NewSignal(true),
+		ruling: ui.NewSignal(false), ruleKind: ui.NewSignal(0), ruleWay: ui.NewSignal(0), ruleValue: ui.NewSignal(""),
+		ruleNote: ui.NewSignalFunc(say(nil), nil), alerting: ui.NewSignal(true),
+		holding: ui.NewSignal(false), quantity: ui.NewSignal(""), cost: ui.NewSignal(""),
+		holdingNote: ui.NewSignalFunc(say(nil), nil),
+		asking:      ui.NewSignal(false), naming: ui.NewSignal(false), name: ui.NewSignal(""),
+		settings: ui.NewSignal(false), appearance: ui.NewSignal(0), protect: ui.NewSignal(true),
+		hideKey: ui.NewSignal(ui.KeyShortcut{}), lookKey: ui.NewSignal(ui.KeyShortcut{}),
+	}
+}
+
+// save edits the data and writes it. It reports whether the edit was made.
+func (a *app) save(edit func(*store.Data) error) bool {
+	if err := edit(&a.data.Data); err != nil {
+		a.edit.note.Set(saying(err))
+		return false
+	}
+	a.edit.note.Set(nil)
+	a.write()
+	return true
+}
+
+// write puts the data on disk and on show, leaving what was said standing.
+func (a *app) write() {
+	// A failed write keeps the change in memory, to go out with the next.
+	switch err := a.data.Save(); {
+	case a.data.Broken != nil:
+		a.problem.Set(saying(a.data.Broken))
+	case err != nil:
+		a.problem.Set(func(l look.Look) string { return l.NotSaved(err) })
+	default:
+		a.problem.Set(nil)
+	}
+	a.saved.Set(a.data.Clone())
+	a.update()
+}
+
+// change is save for what edits the lists, which a data file that cannot be
+// taken forbids.
+func (a *app) change(edit func(*store.Data) error) bool {
+	if err := a.data.Broken; err != nil {
+		a.edit.note.Set(saying(err))
+		return false
+	}
+	if !a.save(edit) {
+		return false
+	}
+	a.tick()
+	a.backfill()
+	return true
+}
+
+// group is the fund group a filter names.
+func group(filter string, data store.Data) (int, bool) {
+	rest, ok := strings.CutPrefix(filter, "g")
+	g, err := strconv.Atoi(rest)
+	return g, ok && err == nil && g >= 0 && g < len(data.FundGroups)
+}
+
+// shown is the codes listed under filter, in order.
+func shown(data store.Data, filter string) []string {
+	if g, ok := group(filter, data); ok {
+		return data.FundGroups[g].Codes
+	}
+	if slices.Contains(look.Markets, filter) {
+		var out []string
+		for _, c := range data.Stocks {
+			if look.Market(c) == filter {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	return data.Codes()
+}
+
+// move reorders what filter shows, writing it back into the whole order.
+// Across stocks and funds there is no order to write, so that does nothing.
+func (a *app) move(filter string, rows []int, to int) {
+	a.change(func(d *store.Data) error {
+		if g, ok := group(filter, *d); ok {
+			codes := d.FundGroups[g].Codes
+			d.FundGroups[g].Codes = store.Reorder(codes, codes, rows, to)
+			return nil
+		}
+		part := d.Stocks
+		if filter != "all" {
+			part = shown(*d, filter)
+		}
+		if to > len(part) || slices.ContainsFunc(rows, func(i int) bool { return i >= len(part) }) {
+			return nil
+		}
+		d.Stocks = store.Reorder(d.Stocks, part, rows, to)
+		return nil
+	})
+}
+
+func (a *app) ask(question say, confirm func()) {
+	a.edit.question, a.edit.confirm = question, confirm
+	a.edit.asking.Set(true)
+}
+
+// askName opens the dialog with one field.
+func (a *app) askName(value string, hint func(look.Words) string, named func(string)) {
+	a.edit.name.Set(value)
+	a.edit.nameHint, a.edit.named = hint, named
+	a.edit.naming.Set(true)
+}
+
+func (a *app) rename(code string) {
+	current := a.data.Aliases[code]
+	a.askName(current, func(w look.Words) string { return w.Alias }, func(alias string) {
+		a.save(func(d *store.Data) error { return d.SetAlias(code, alias) })
+	})
+}
+
+// renameGroup starts from an empty field while veiled: the name there is
+// the user's own. Saving nothing keeps it.
+func (a *app) renameGroup(g int, name string) {
+	if a.look().Veiled {
+		name = ""
+	}
+	a.askName(name, func(w look.Words) string { return w.GroupName }, func(name string) {
+		if name != "" {
+			a.change(func(d *store.Data) error { return d.RenameGroup(g, name) })
+		}
+	})
+}
+
+// removeFrom takes code off what filter shows.
+func removeFrom(d *store.Data, filter, code string) error {
+	if g, ok := group(filter, *d); ok {
+		return d.RemoveFund(g, code)
+	}
+	d.RemoveStock(code)
+	for g := range d.FundGroups {
+		if err := d.RemoveFund(g, code); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// remove is removeFrom, after asking. A holding that would go with it is
+// said to.
+func (a *app) remove(filter, code string) {
+	after := a.data.Clone()
+	_ = removeFrom(&after, filter, code)
+	_, held := a.data.Holdings[code]
+	_, kept := after.Holdings[code]
+	ruled := len(a.data.Alerts.Rules[code]) > 0 && len(after.Alerts.Rules[code]) == 0
+	a.ask(func(l look.Look) string {
+		question := l.AskRemove(l.Title(quoteOf(a.prices.Peek(), code), a.data.Aliases[code]))
+		if held && !kept {
+			question += l.AlsoHeld()
+		}
+		if ruled {
+			question += l.AlsoRules()
+		}
+		return question
+	}, func() {
+		a.change(func(d *store.Data) error { return removeFrom(d, filter, code) })
+	})
+}
+
+// editHolding opens the dialog of the holding of code. While veiled its
+// fields start empty: what is owned is not to be read off them.
+func (a *app) editHolding(code string) {
+	e := &a.edit
+	e.held = code
+	e.quantity.Set("")
+	e.cost.Set("")
+	e.holdingNote.Set(nil)
+	if h, ok := a.data.Holdings[code]; ok && !a.look().Veiled {
+		e.quantity.Set(strconv.FormatFloat(h.Quantity, 'f', -1, 64))
+		e.cost.Set(strconv.FormatFloat(h.Cost, 'f', -1, 64))
+	}
+	e.holding.Set(true)
+}
+
+// saveHolding takes the two fields. Emptying both removes the holding,
+// unless they started empty for being veiled.
+func (a *app) saveHolding() {
+	e := &a.edit
+	var h store.Holding
+	if strings.TrimSpace(e.quantity.Peek()+e.cost.Peek()) == "" {
+		if a.look().Veiled {
+			e.holding.Set(false)
+			return
+		}
+	} else {
+		var err error
+		if h, err = store.ParseHolding(e.quantity.Peek(), e.cost.Peek()); err != nil {
+			e.holdingNote.Set(saying(err))
+			return
+		}
+	}
+	a.setHolding(h)
+}
+
+func (a *app) setHolding(h store.Holding) {
+	a.edit.holding.Set(false)
+	a.change(func(d *store.Data) error { d.SetHolding(a.edit.held, h); return nil })
+}
+
+// summary is what the holdings have gained, at the prices shown.
+func (a *app) summary() pnl.Summary {
+	return pnl.Compute(a.saved.Get().Holdings, a.prices.Get(), a.rates.Get(), time.Now())
+}
+
+// totals is the two sums, when there is anything held.
+func (a *app) totals(l look.Look) {
+	ui.Dynamic(func() {
+		if len(a.saved.Get().Holdings) == 0 {
+			return
+		}
+		sum := a.summary()
+		today, total, notes := l.Totals(sum)
+		ui.Row().Style(across, s.Gap(14), s.Padding(0, 18, 8), s.Wrap(true)).Children(func() {
+			ui.Text(today).Style(digits, s.FontWeight(s.Semibold))
+			ui.Text(total).Style(digits)
+			if notes != "" {
+				ui.Text(notes).Style(muted)
+			}
+			if at := a.rates.Get().At; at != "" {
+				ui.Text(l.RateAt(at)).Style(muted, digits)
+			}
+		})
+	})
+}
+
+// holdingOf is the holding of the detail.
+func (a *app) holdingOf(l look.Look, code string) {
+	if !quote.Holdable(code) {
+		return
+	}
+	w := l.Words()
+	h, held := a.saved.Get().Holdings[code]
+	divider()
+	ui.Column().Style(s.Padding(10, 0), s.Gap(6)).Children(func() {
+		label := w.AddHolding
+		if held {
+			label = w.EditHolding
+			it := a.summary().Items[code]
+			line := func(name, value string, tone look.Tone) {
+				ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Text(name).Style(s.TextColor(s.Palette.TextMuted))
+					ui.Text(value).Style(digits, s.TextColor(toned(tone)))
+				})
+			}
+			line(w.Quantity, l.Own(h.Quantity), look.Plain)
+			line(w.Cost, l.In(l.Own(h.Cost), it.Currency), look.Plain)
+			if it.Missing != pnl.NoPrice {
+				line(w.Worth, l.In(l.Amount(it.Value, 2), it.Currency), look.Plain)
+				total, tone := l.Gain(it.Total)
+				line(w.TotalGain, l.In(total, it.Currency), tone)
+			}
+			today, tone := l.Today(it)
+			line(w.Today, today, tone)
+			if basis := l.Basis(it); basis != "" {
+				ui.Text(basis).Style(muted)
+			}
+		}
+		ui.Row().Children(func() {
+			ui.Button(label).Key("holding").OnClick(func() { a.editHolding(code) }).Style(small)
+		})
+	})
+}
+
+func (a *app) pin(code string) {
+	a.save(func(d *store.Data) error { d.MenuBar = code; return nil })
+}
+
+// searchChanged looks up what is typed once typing pauses.
+func (a *app) searchChanged() {
+	e := &a.edit
+	e.seq++
+	seq, query := e.seq, strings.TrimSpace(e.query.Peek())
+	e.matches.Set(nil)
+	e.fund.Set(quote.Match{})
+	e.note.Set(nil)
+	if code := quote.Futures(query); code != "" {
+		e.matches.Set([]quote.Match{{Code: code}})
+		return
+	}
+	if query == "" {
+		return
+	}
+	time.AfterFunc(searchPause, func() {
+		a.onMain(func() {
+			if seq != e.seq {
+				return
+			}
+			if len(query) == 6 && strings.Trim(query, "0123456789") == "" {
+				go func() {
+					name, err := a.quotes.LookupFund(query)
+					a.onMain(func() { a.lookedUp(seq, query, name, err) })
+				}()
+			}
+			go func() {
+				matches, err := a.quotes.Search(query)
+				a.onMain(func() { a.searched(seq, matches, err) })
+			}()
+		})
+	})
+}
+
+// searched shows the answer to a query, unless another was typed since.
+func (a *app) searched(seq int, matches []quote.Match, err error) {
+	switch {
+	case seq != a.edit.seq:
+		return
+	case err != nil:
+		a.edit.note.Set(saying(err))
+	case len(matches) == 0:
+		a.edit.note.Set(func(l look.Look) string { return l.Words().NotFound })
+	default:
+		a.edit.matches.Set(matches)
+	}
+	a.wake()
+}
+
+func (a *app) lookedUp(seq int, code, name string, err error) {
+	if seq != a.edit.seq || err != nil {
+		return // six digits are often a stock's, which the search finds
+	}
+	a.edit.fund.Set(quote.Match{Code: code, Name: name})
+	a.edit.note.Set(nil)
+	a.wake()
+}
+
+func (a *app) clearSearch() {
+	a.edit.seq++
+	a.edit.query.Set("")
+	a.edit.matches.Set(nil)
+	a.edit.fund.Set(quote.Match{})
+}
+
+func (a *app) addStock(m quote.Match) {
+	// Futures are added by the code typed, which nothing has checked.
+	if m.Name != "" || look.Market(m.Code) != "futures" {
+		a.add(m)
+		return
+	}
+	a.edit.note.Set(func(l look.Look) string { return l.Searching() })
+	seq := a.edit.seq
+	go func() {
+		known := a.quotes.Known(m.Code)
+		a.onMain(func() { a.checked(seq, m, known) })
+	}()
+}
+
+// checked adds a code the source answered for, unless another was typed.
+func (a *app) checked(seq int, m quote.Match, known bool) {
+	switch {
+	case seq != a.edit.seq:
+		return
+	case known:
+		a.add(m)
+	default:
+		a.edit.note.Set(func(l look.Look) string { return l.NotAnswered() })
+	}
+	a.wake()
+}
+
+func (a *app) add(m quote.Match) {
+	added := a.change(func(d *store.Data) error {
+		if err := d.AddStock(m.Code); err != nil {
+			return err
+		}
+		if m.Abbr != "" && d.Aliases[m.Code] == "" && look.Market(m.Code) != "us" {
+			// A name the search gave badly only loses the abbreviation.
+			_ = d.SetAlias(m.Code, m.Abbr)
+		}
+		return nil
+	})
+	if added {
+		a.clearSearch()
+	}
+}
+
+// addFund adds to group g, making one if there is none.
+func (a *app) addFund(g int, code string) {
+	added := a.change(func(d *store.Data) error {
+		if len(d.FundGroups) == 0 {
+			if err := d.AddGroup(look.DefaultGroup()); err != nil {
+				return err
+			}
+		}
+		return d.AddFund(g, code)
+	})
+	if added {
+		a.clearSearch()
+	}
+}
+
+func (a *app) newGroup() {
+	a.askName("", func(w look.Words) string { return w.GroupName }, func(name string) {
+		a.change(func(d *store.Data) error { return d.AddGroup(name) })
+	})
+}
+
+func (a *app) openSettings() {
+	e := &a.edit
+	e.appearance.Set(0)
+	if a.data.Plain {
+		e.appearance.Set(1)
+	}
+	e.protect.Set(!a.data.Unprotected)
+	e.alerting.Set(!a.data.Alerts.Off)
+	hide, _ := ui.ParseKeyShortcut(keyOr(a.data.HideKey, hideKey))
+	toggle, _ := ui.ParseKeyShortcut(keyOr(a.data.LookKey, lookKey))
+	e.hideKey.Set(hide)
+	e.lookKey.Set(toggle)
+	e.settings.Set(true)
+}
+
+// applySettings takes what the settings dialog holds.
+func (a *app) applySettings() {
+	e := &a.edit
+	e.settings.Set(false)
+	wasPlain := a.data.Plain
+	a.save(func(d *store.Data) error {
+		d.Alerts.Off = !e.alerting.Peek()
+		plain := e.appearance.Peek() == 1
+		d.Hint = d.Hint && plain == d.Plain
+		d.Plain = plain
+		d.Unprotected = !e.protect.Peek()
+		d.HideKey = e.hideKey.Peek().Accelerator()
+		d.LookKey = e.lookKey.Peek().Accelerator()
+		return nil
+	})
+	a.applyLook()
+	if wasPlain && a.look().Veiled {
+		mygo.ClearNotifications()
+	}
+	a.applyProtection()
+	if a.tray != nil {
+		a.registerShortcuts()
+	}
+}
+
+// openImport previews VS Code's own settings file, or has one picked.
+func (a *app) openImport() {
+	a.edit.settings.Set(false)
+	if err := a.data.Broken; err != nil {
+		a.edit.note.Set(saying(err))
+		return
+	}
+	if _, err := os.Stat(a.settingsPath); err != nil {
+		a.pickImport()
+		return
+	}
+	a.loadImport(a.settingsPath)
+}
+
+func (a *app) pickImport() {
+	options := mygo.OpenDialogOptions{Parent: a.window}
+	if a.settingsPath != "" {
+		options.DefaultPath = filepath.Dir(a.settingsPath)
+	}
+	// Dialog.Open waits for the main thread, so it is not called on it.
+	a.picking = true
+	go func() {
+		paths, err := mygo.Dialog.Open(options)
+		a.onMain(func() {
+			a.picking = false
+			if err != nil {
+				log.Print(err)
+			}
+			if len(paths) > 0 {
+				a.loadImport(paths[0])
+			}
+		})
+	}()
+}
+
+// loadImport reads path, which is never written, into a preview.
+func (a *app) loadImport(path string) {
+	e := &a.edit
+	plan, err := vscode.Load(path)
+	if err != nil {
+		e.plan.Set(nil)
+		e.importNote.Set(saying(err))
+	} else {
+		plan.Unlisted(a.data.Data)
+		e.takeHeld.Set(!plan.Newer)
+		e.plan.Set(&plan)
+		e.importNote.Set(nil)
+	}
+	e.importing.Set(true)
+	a.wake()
+}
+
+// applyImport replaces the data with the previewed, keeping a copy first.
+func (a *app) applyImport() {
+	e := &a.edit
+	plan := e.plan.Peek()
+	if plan == nil {
+		return
+	}
+	if err := a.data.Keep(); err != nil {
+		e.importNote.Set(func(l look.Look) string { return l.NotSaved(err) })
+		return
+	}
+	e.importing.Set(false)
+	e.filter.Set("all")
+	clear(a.abbrTried)
+	a.change(func(d *store.Data) error { plan.Apply(d, e.takeHeld.Peek()); return nil })
+	e.selected.Set(a.data.MenuBar)
+}
+
+func (a *app) importDialog(l look.Look) {
+	e := &a.edit
+	w := l.Words()
+	ui.Dialog(e.importing, func(panel ui.Element) {
+		panel.Label(l.ImportTitle()).Style(s.Width(420), s.Gap(10))
+		ui.Text(l.ImportTitle()).Style(s.FontWeight(s.Semibold))
+		ui.Dynamic(func() {
+			plan := e.plan.Get()
+			if n := e.importNote.Get(); n != nil {
+				ui.Text(n(l))
+			}
+			if plan == nil {
+				return
+			}
+			ui.ScrollView().Style(s.MaxHeight(260)).Children(func() {
+				held, rules := plan.Lost(a.data.Data, e.takeHeld.Get())
+				for _, line := range append(l.Preview(*plan, held, rules), l.Skipped(plan.Skipped)...) {
+					ui.Text(line).Style(s.Padding(2, 0))
+				}
+			})
+			if plan.Newer {
+				ui.Row().Style(across, s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Text(l.TakeHoldings())
+					ui.Switch(e.takeHeld, "").Label(l.TakeHoldings())
+				})
+			}
+		})
+		ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+			ui.Button(l.ChooseFile()).Key("choose").OnClick(a.pickImport)
+			ui.Spacer()
+			ui.Button(w.Cancel).OnClick(func() { e.importing.Set(false) })
+			ui.Dynamic(func() {
+				ui.Button(l.ImportNow()).Key("import").Disabled(e.plan.Get() == nil).OnClick(a.applyImport)
+			})
+		})
+	})
+}
+
+func (a *app) problemBanner(l look.Look) {
+	ui.Dynamic(func() {
+		style := s.Of(s.FontSize(12), s.Padding(4, 16))
+		for _, p := range []say{a.problem.Get(), a.taken.Get()} {
+			if p != nil {
+				ui.Text(p(l)).Style(style, s.FontWeight(s.Medium))
+			}
+		}
+		if a.muted.Get() {
+			ui.Text(l.NotificationsOff()).Style(style)
+		}
+		// The problem changes when the data file is restored.
+		if a.problem.Get() != nil && a.data.Broken != nil {
+			where := l.BackupAt(a.data.Backup())
+			if _, err := os.Stat(a.data.Backup()); err == nil && !a.data.Restorable() &&
+				(errors.Is(a.data.Broken, store.ErrDamaged) || errors.Is(a.data.Broken, store.ErrMissing)) {
+				where = l.BackupUnreadable(a.data.Backup())
+				// The file beside a bad copy is in the way as well.
+				if errors.Is(a.data.Broken, store.ErrDamaged) {
+					where = l.BackupUnreadable(filepath.Join(a.data.Dir(), "data.json") + " + " + a.data.Backup())
+				}
+			}
+			ui.Text(where).Style(style)
+			if a.data.Restorable() {
+				ui.Row().Style(s.Padding(2, 16)).Children(func() {
+					ui.Button(l.Restore()).Key("restore").OnClick(a.restore).Style(small)
+				})
+			}
+		}
+	})
+}
+
+// status is where the newest data is from and when.
+func (a *app) status(l look.Look) {
+	ui.Dynamic(func() {
+		var newest quote.Quote
+		for _, q := range a.prices.Get() {
+			if !q.DateOnly && q.Time.After(newest.Time) {
+				newest = q
+			}
+		}
+		ui.Row().Style(across, s.Gap(6)).Children(func() {
+			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(colorAccent))
+			ui.Text(l.Status(newest)).Style(muted, digits)
+		})
+	})
+}
+
+func nav(key, label string, count int, on bool, pick func()) ui.Element {
+	style := s.Of(across, s.Width(s.Fill), s.Padding(6, 8), s.Radius(6))
+	if on {
+		style = s.Of(style, s.Background(colorSel), s.FontWeight(s.Medium))
+	}
+	// Not Selected, which the theme paints in the accent.
+	b := ui.ButtonBase().Key("nav-" + key).Label(label).Checked(on).Style(style)
+	b.Children(func() {
+		ui.Text(label).Style(s.Grow(1), oneRow)
+		ui.Text(strconv.Itoa(count)).Style(muted, digits)
+	})
+	return b.OnClick(pick)
+}
+
+// textButton is a button that reads as a line of the sidebar.
+func textButton(key, label string, pick func()) {
+	b := ui.ButtonBase().Key(key).Label(label).Style(across, s.Width(s.Fill), s.Padding(5, 8), s.Radius(6), s.Hover(s.Background(colorSel)))
+	b.Children(func() { ui.Text(label).Style(s.Grow(1), muted) })
+	b.OnClick(pick)
+}
+
+func (a *app) sidebar(c *ui.Context, l look.Look, data store.Data, filter string) {
+	w := l.Words()
+	e := &a.edit
+	pick := func(f string) func() {
+		return func() {
+			e.filter.Set(f)
+			e.hover.Set(-1)
+		}
+	}
+	heading := func(text string) {
+		ui.Text(text).Style(muted, s.FontWeight(s.Medium), s.Padding(12, 8, 4))
+	}
+	top := max(14, c.TitleBar().Get().Height-6)
+	ui.Column().Style(s.Width(sideWidth), s.Shrink(0), s.Height(s.Fill), s.Padding(top, 10, 10), s.Background(colorSide)).Children(func() {
+		nav("all", w.All, len(data.Codes()), filter == "all", pick("all"))
+		heading(w.Stocks)
+		for _, m := range look.Markets {
+			nav(m, l.MarketName(m), len(shown(data, m)), filter == m, pick(m))
+		}
+		heading(w.Funds)
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+			for g, fg := range data.FundGroups {
+				key := "g" + strconv.Itoa(g)
+				nav(key, l.Group(g, fg.Name), len(fg.Codes), filter == key, pick(key)).ContextMenu(func(m *ui.Menu) {
+					m.Item(w.Rename).OnClick(func() { a.renameGroup(g, fg.Name) })
+					m.Item(w.DeleteGroup).Disabled(len(fg.Codes) > 0).OnClick(func() {
+						e.filter.Set("all")
+						a.change(func(d *store.Data) error { return d.RemoveGroup(g) })
+					})
+				})
+			}
+			textButton("new-group", w.NewGroup, a.newGroup)
+		})
+		a.status(l)
+		textButton("settings", w.Settings, a.openSettings)
+	})
+}
+
+// item is one row of the list, comparable so that only changed ones are
+// made again.
+type item struct {
+	Code   string
+	Row    look.Row
+	Pinned bool
+	Points int
+	Last   float64
+	Gain   string // of today, for a holding
+	Tone   look.Tone
+	Owned  bool // anything is, which gives every row the column
+}
+
+func (a *app) items(l look.Look, filter string) func() []item {
+	return func() []item {
+		data, prices, series := a.saved.Get(), a.prices.Get(), a.series.Get()
+		sum := a.summary()
+		var out []item
+		for _, c := range shown(data, filter) {
+			it := item{Code: c, Row: l.Row(quoteOf(prices, c), data.Aliases[c]), Pinned: c == data.MenuBar, Owned: len(data.Holdings) > 0}
+			if p := series[c].Prices; len(p) > 0 {
+				it.Points, it.Last = len(p), p[len(p)-1]
+			}
+			if held, ok := sum.Items[c]; ok {
+				it.Gain, it.Tone = l.Today(held)
+			}
+			out = append(out, it)
+		}
+		return out
+	}
+}
+
+// columns lays out a row of the list. gain is nil without holdings.
+func (a *app) columns(name, trend, price, change, gain func()) {
+	ui.Row().Style(across, s.Padding(0, 18)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(name)
+		ui.Row().Style(s.Width(84), s.Shrink(0)).Children(trend)
+		ui.Row().Style(s.Width(92), s.Shrink(0), s.Justify(s.End)).Children(price)
+		ui.Row().Style(s.Width(64), s.Shrink(0), s.Justify(s.End)).Children(change)
+		if gain != nil {
+			ui.Row().Style(s.Width(112), s.Shrink(0), s.Justify(s.End)).Children(gain)
+		}
+	})
+}
+
+func (a *app) list(l look.Look, filter string) {
+	w := l.Words()
+	head := func(text string) func() {
+		return func() { ui.Text(text).Style(muted) }
+	}
+	ui.Column().Style(s.Padding(5, 0)).Children(func() {
+		ui.Dynamic(func() {
+			var gain func()
+			if len(a.saved.Get().Holdings) > 0 {
+				gain = head(w.Today)
+			}
+			a.columns(head(w.Name), head(w.Trend), head(w.Price), head(w.Change), gain)
+		})
+	})
+	divider()
+	ui.Dynamic(func() {
+		if len(shown(a.saved.Get(), filter)) == 0 {
+			ui.Text(w.Empty).Style(muted, s.Padding(18))
+		}
+	})
+	ui.List(a.items(l, filter), func(it item) string { return it.Code }, func(it item, r ui.ListRow) {
+		r.Element().ContextMenu(func(m *ui.Menu) {
+			i := slices.Index(shown(a.data.Data, filter), it.Code)
+			m.Item(w.Pin).Disabled(it.Pinned).OnClick(func() { a.pin(it.Code) })
+			m.Item(w.MoveUp).Disabled(i <= 0).OnClick(func() { a.move(filter, []int{i}, i-1) })
+			m.Item(w.MoveDown).Disabled(i < 0 || i+1 >= len(shown(a.data.Data, filter))).OnClick(func() { a.move(filter, []int{i}, i+2) })
+			m.Item(w.Rename).OnClick(func() { a.rename(it.Code) })
+			m.Separator()
+			m.Item(w.Remove).OnClick(func() { a.remove(filter, it.Code) })
+		})
+		var gain func()
+		if it.Owned {
+			gain = func() { ui.Text(it.Gain).Style(digits, s.NoWrap(true), s.TextColor(toned(it.Tone))) }
+		}
+		ui.Column().Style(s.Padding(7, 0)).Children(func() {
+			a.columns(func() {
+				ui.Text(it.Row.Name).Style(oneRow, s.FontWeight(s.Medium))
+				ui.Text(it.Row.Sub).Style(oneRow, muted)
+			}, func() {
+				spark(a.series.Peek()[it.Code], it.Row.Line, 84)
+			}, func() {
+				ui.Text(it.Row.Price).Style(digits, s.NoWrap(true))
+			}, func() {
+				ui.Text(it.Row.Change).Style(digits, s.NoWrap(true), s.TextColor(toned(it.Row.Tone)))
+			}, gain)
+		})
+	}).Select(a.edit.selected).RowLabel(func(it item) string {
+		return it.Row.Name + " " + it.Row.Price + " " + it.Row.Change
+	}).Reorder(func(rows []int, to int) { a.move(filter, rows, to) }).
+		Label(w.List).Style(s.Grow(1), s.MinHeight(0))
+}
+
+func (a *app) detail(l look.Look, filter string) {
+	w := l.Words()
+	ui.Dynamic(func() {
+		data, prices := a.saved.Get(), a.prices.Get()
+		codes := shown(data, filter)
+		code := a.edit.selected.Get()
+		if !slices.Contains(codes, code) {
+			if len(codes) == 0 {
+				return
+			}
+			code = codes[0]
+		}
+		q := quoteOf(prices, code)
+		r := l.Row(q, data.Aliases[code])
+		ui.Text(r.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), oneRow)
+		if !l.Veiled {
+			ui.Text(code).Style(muted)
+		}
+		ui.Text(r.Status).Style(muted, digits)
+		ui.Text(r.Price).Style(s.FontSize(26), s.FontWeight(s.Semibold), s.Margin(8, 0, 0), digits)
+		ui.Text(r.Delta).Style(digits, s.TextColor(toned(r.Tone)))
+		ui.Column().Style(s.Margin(12, 0), s.Gap(4)).Children(func() {
+			if series := a.series.Get()[code]; len(series.Prices) > 1 {
+				bigChart(l, series, q.Decimals, r.Line, a.edit.hover)
+			} else {
+				ui.Text(w.NoSeries).Style(muted)
+			}
+		})
+		divider()
+		ui.Column().Style(s.Padding(10, 0), s.Gap(6)).Children(func() {
+			stat := func(label string, v float64) {
+				if v <= 0 {
+					return
+				}
+				ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Text(label).Style(s.TextColor(s.Palette.TextMuted))
+					ui.Text(l.Value(v, q.Decimals)).Style(digits)
+				})
+			}
+			stat(w.Open, q.Open)
+			stat(w.High, q.High)
+			stat(w.Low, q.Low)
+			stat(w.Prev, q.DayClose)
+			stat(w.Nav, q.Nav)
+		})
+		a.holdingOf(l, code)
+		a.rulesOf(l, code)
+		if a.guided(l) {
+			ui.Text(l.VeiledName(code, data.Aliases[code])).Style(muted, s.Padding(6, 0, 0))
+		}
+		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			if code == data.MenuBar {
+				ui.Button(w.Pinned).Key("pin").Disabled(true).Style(small)
+			} else {
+				ui.Button(w.Pin).Key("pin").OnClick(func() { a.pin(code) }).Style(small)
+			}
+			ui.Button(w.Rename).Key("rename").OnClick(func() { a.rename(code) }).Style(small)
+			ui.Button(w.Remove).Key("remove").OnClick(func() { a.remove(filter, code) }).Style(small)
+		})
+	})
+}
+
+func (a *app) searchResults(l look.Look, filter string) {
+	e := &a.edit
+	ui.Dynamic(func() {
+		data := a.saved.Get()
+		result := func(label string, buttons func()) {
+			ui.Row().Style(across, s.Padding(2, 18)).Children(func() {
+				ui.Text(label).Style(s.Grow(1), oneRow)
+				buttons()
+			})
+		}
+		if m := e.fund.Get(); m.Code != "" {
+			label := l.Found(m)
+			result(label, func() {
+				groups := data.FundGroups
+				switch g, ok := group(filter, data); {
+				case ok:
+					ui.Button(l.Add()).Key("fund").OnClick(func() { a.addFund(g, m.Code) })
+				case len(groups) == 0:
+					ui.Button(l.Add()).Key("fund").OnClick(func() { a.addFund(0, m.Code) })
+				default:
+					for g, fg := range groups {
+						ui.Button(l.AddTo(l.Group(g, fg.Name))).Key("fund-" + strconv.Itoa(g)).OnClick(func() { a.addFund(g, m.Code) })
+					}
+				}
+			})
+		}
+		matches := e.matches.Get()
+		for _, m := range matches[:min(len(matches), 6)] {
+			result(l.Found(m), func() {
+				ui.Button(l.Add()).Key("add-" + m.Code).OnClick(func() { a.addStock(m) })
+			})
+		}
+		if n := e.note.Get(); n != nil {
+			ui.Text(n(l)).Style(muted, s.Padding(2, 18))
+		}
+	})
+}
+
+func (a *app) dialogs(l look.Look) {
+	e := &a.edit
+	w := l.Words()
+	// Not Destructive: that is drawn in red.
+	question := ""
+	if e.question != nil {
+		question = e.question(l)
+	}
+	ui.AlertDialog(e.asking, question, "",
+		ui.AlertButton{Label: w.Cancel},
+		ui.AlertButton{Label: w.Confirm, OnClick: func() { e.confirm() }},
+	)
+	ui.Dialog(e.naming, func(panel ui.Element) {
+		label := e.nameHint(w)
+		panel.Label(label).Style(s.Width(300), s.Gap(10))
+		ui.Text(label).Style(s.FontWeight(s.Semibold))
+		done := func() {
+			e.naming.Set(false)
+			e.named(e.name.Peek())
+		}
+		ui.TextInput(e.name).OnSubmit(done).Label(label).Key("name").AutoFocus()
+		if label == w.Alias {
+			ui.Text(w.AliasHint).Style(muted)
+		}
+		ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+			ui.Button(w.Cancel).OnClick(func() { e.naming.Set(false) })
+			ui.Button(w.Save).Key("save-name").OnClick(done)
+		})
+	})
+	ui.Dialog(e.holding, func(panel ui.Element) {
+		panel.Label(w.Holding).Style(s.Width(300), s.Gap(10))
+		ui.Text(l.Title(quoteOf(a.prices.Peek(), e.held), a.data.Aliases[e.held])).Style(s.FontWeight(s.Semibold))
+		ui.Text(w.Quantity).Style(muted)
+		ui.TextInput(e.quantity).OnSubmit(a.saveHolding).Label(w.Quantity).Key("quantity").AutoFocus()
+		ui.Text(w.Cost).Style(muted)
+		ui.TextInput(e.cost).OnSubmit(a.saveHolding).Label(w.Cost).Key("cost")
+		ui.Dynamic(func() {
+			if n := e.holdingNote.Get(); n != nil {
+				ui.Text(n(l)).Style(muted)
+			}
+		})
+		ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+			if _, held := a.data.Holdings[e.held]; held {
+				ui.Button(w.ClearHolding).Key("clear-holding").OnClick(func() { a.setHolding(store.Holding{}) })
+				ui.Spacer()
+			}
+			ui.Button(w.Cancel).OnClick(func() { e.holding.Set(false) })
+			ui.Button(w.Save).Key("save-holding").OnClick(a.saveHolding)
+		})
+	})
+	a.ruleDialog(l)
+	ui.Dialog(e.settings, func(panel ui.Element) {
+		panel.Label(w.Settings).Style(s.Width(360), s.Gap(12))
+		ui.Text(w.Settings).Style(s.FontWeight(s.Semibold))
+		row := func(label string, control func()) {
+			ui.Row().Style(across, s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(label)
+				control()
+			})
+		}
+		row(w.Appearance, func() { ui.Segmented(e.appearance, w.Veiled, w.Real).Label(w.Appearance) })
+		row(w.Protect, func() { ui.Switch(e.protect, "").Label(w.Protect) })
+		a.comparison(l)
+		row(l.AlertRules(), func() { ui.Switch(e.alerting, "").Label(l.AlertRules()) })
+		row(w.HideKey, func() { ui.ShortcutRecorder(e.hideKey).Label(w.HideKey) })
+		row(w.LookKey, func() { ui.ShortcutRecorder(e.lookKey).Label(w.LookKey) })
+		ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+			ui.Button(l.ImportEntry()).Key("open-import").OnClick(a.openImport)
+			ui.Spacer()
+			ui.Button(w.Cancel).OnClick(func() { e.settings.Set(false) })
+			ui.Button(w.Done).Key("done").OnClick(a.applySettings)
+		})
+	})
+}
+
+func (a *app) mainView() {
+	c := ui.Current()
+	c.SetThemes(themes())
+	e := &a.edit
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Dynamic(func() {
+			l, data := a.viewLook(c), a.saved.Get()
+			w := l.Words()
+			filter := e.filter.Get()
+			if _, ok := group(filter, data); !ok && !slices.Contains(look.Markets, filter) {
+				filter = "all"
+			}
+			wide := c.Size().Get().Width >= wideEnough
+			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
+				a.sidebar(c, l, data, filter)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Row().Style(s.Padding(14, 18, 10), s.Justify(s.End)).DragWindow().Children(func() {
+						search := ui.SearchField(e.query).Placeholder(w.Search).OnChange(a.searchChanged)
+						search.Label(w.Search).Key("search").Style(s.Width(s.Fill), s.MaxWidth(260))
+						ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
+					})
+					a.hint(l)
+					a.totals(l)
+					a.problemBanner(l)
+					a.searchResults(l, filter)
+					a.list(l, filter)
+				})
+				if wide {
+					ui.Box().Style(s.Width(1), s.Background(colorLine), s.Shrink(0))
+					ui.ScrollView().Label(w.Detail).Style(s.Width(detailWidth), s.Shrink(0), s.Padding(18)).Children(func() {
+						a.detail(l, filter)
+					})
+				}
+			})
+			a.dialogs(l)
+			a.importDialog(l)
+		})
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
+		if a.window != nil {
+			a.window.Close()
+		}
+	})
+}

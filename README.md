@@ -1,0 +1,126 @@
+<div align="center">
+
+<img src="resources/icon.png" alt="Pulse 图标" width="96">
+
+# Pulse
+
+**菜单栏看盘应用，可以一键伪装成服务监控**
+
+[下载（苹果芯片）](https://github.com/forsakesoul/leek-desktop/releases/latest/download/Pulse-macos-apple-silicon.zip) · [下载（Intel）](https://github.com/forsakesoul/leek-desktop/releases/latest/download/Pulse-macos-intel.zip)
+
+不知道选哪个：点左上角苹果菜单 →“关于本机”，写着 M 开头的是苹果芯片。
+
+[安装](#安装) · [第一次使用](#第一次使用) · [文档](#文档)
+
+</div>
+
+<img src="docs/images/overview.png" alt="主窗口：左侧分类，中间自选列表和盈亏合计，右侧分时走势和持仓" width="100%">
+
+## 特性
+
+<table>
+<tr>
+<td width="50%" valign="middle">
+
+### 一键伪装
+
+按 ⌃⌥M，名称换成别名，价格写成毫秒，涨跌不上颜色，持仓数字遮住。按住 ⌥ 临时看真实内容。
+
+</td>
+<td width="50%">
+
+<img src="docs/images/disguise.png" alt="同一份列表：上面是看盘外观，下面是伪装成服务监控的外观" width="100%">
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 菜单栏和小面板
+
+菜单栏标题显示一只股票。左键点开小面板看全部自选，右键出菜单。
+
+</td>
+<td width="50%">
+
+<img src="docs/images/panel.png" alt="小面板：五只自选的价格、涨跌幅和走势，以及今日盈亏" width="100%">
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 持仓盈亏与分时走势
+
+填数量和成本价，就能看到今日和累计盈亏，汇总折算人民币。选中一只看当天分时。
+
+</td>
+<td width="50%">
+
+<img src="docs/images/holdings.png" alt="详情栏：分时走势图、当日行情和持仓盈亏" width="100%">
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 涨跌提醒
+
+按价格或涨跌幅设条件，到了发系统通知。伪装时通知里没有名称、代码和数字。
+
+</td>
+<td width="50%">
+
+<img src="docs/images/alert.png" alt="添加提醒：选价格或涨跌幅、涨到或跌到，填数值" width="100%">
+
+</td>
+</tr>
+</table>
+
+### 其他能力
+
+- **品种**：A 股（含指数、ETF、北交所）、港股、美股、国内和海外期货、场外基金
+- **换源**：新浪不通时自动换腾讯，界面显示当前数据源和时间
+- **导入**：从 VS Code 的韭菜盒子插件 `settings.json` 导入自选、持仓和提醒
+- **全部隐藏**：⌃⌥H 隐藏或恢复
+
+## 支持范围与限制
+
+- 目前只提供 macOS 13 及以上的安装包。
+- 货币基金不计算盈亏；期货和指数不能录持仓。
+- 电脑睡眠期间的分时走势会缺一段。
+- 防截屏不保证有效。
+- 伪装只防旁人看屏幕，应用仍然直接访问行情接口。
+- 行情可能延迟或中断，本应用不构成投资建议。
+
+## 安装
+
+按自己的芯片[下载](https://github.com/forsakesoul/leek-desktop/releases/latest) zip，解压后把 `Pulse.app` 拖进“应用程序”，双击打开。
+
+发布包已签名并公证。自己构建的只有 ad-hoc 签名，拿到别的 Mac 上会被拦下：到“系统设置 → 隐私与安全性”，在页面下方点“仍要打开”。
+
+## 第一次使用
+
+1. 打开应用，会显示主窗口，是看盘外观，顶部提示怎么切换。
+2. 在搜索框里输代码或名称，添加自选。
+3. 关掉主窗口，之后从菜单栏图标进入。
+
+第一次提醒触发时，系统会询问是否允许通知。
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [使用指南](docs/guide.md) | 快捷键、导入、数据与卸载 |
+| [开发](docs/development.md) | 运行、打包、自动化驱动 |
+| [需求说明](docs/SPEC.md) | 行情规则和设计取舍 |
+
+## 反馈
+
+问题和建议请提到 [Issues](https://github.com/forsakesoul/leek-desktop/issues)。
+
+## 许可证
+
+Copyright (C) 2026 forsakesoul
+
+以 GPL-3.0（SPDX：GPL-3.0-only）发布：可以使用、修改和再分发，分发修改版时须以同一许可证公开源码；不提供担保。全文见 [LICENSE](LICENSE)，程序里用到的第三方内容见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -1,0 +1,62 @@
+package quote
+
+import (
+	"strings"
+	"time"
+)
+
+// How long to wait between fetches.
+const (
+	Busy = 5 * time.Second
+	Idle = 5 * time.Minute // never stops: net values come out in the evening
+)
+
+type market struct {
+	zone       *time.Location
+	open, shut int // hours; open > shut spans midnight
+}
+
+// Holidays are not known: polling through one only fetches unchanged quotes.
+var markets = map[string]market{
+	"a":  {shanghai, 9, 15},
+	"nf": {shanghai, 21, 15},
+	"hf": {shanghai, 9, 7},
+	"hk": {hongkong, 9, 16},
+	"us": {newYork, 4, 20},
+}
+
+func marketOf(code string) string {
+	switch {
+	case isFund(code), isAShare(code):
+		return "a"
+	case strings.HasPrefix(code, "usr_"):
+		return "us"
+	}
+	return code[:min(2, len(code))]
+}
+
+// Interval is Busy if the market of any of codes trades at now, or closed
+// within the last 5 minutes, and Idle otherwise.
+func Interval(codes []string, now time.Time) time.Duration {
+	for _, c := range codes {
+		m, ok := markets[marketOf(c)]
+		if !ok {
+			continue
+		}
+		t := now.In(m.zone)
+		h := t.Hour()
+		late := h < m.shut || h == m.shut && t.Minute() <= 5
+		in := h >= m.open && late
+		day := t
+		if m.open > m.shut {
+			in = h >= m.open || late
+			if h < 9 { // still the session that began the day before
+				day = t.AddDate(0, 0, -1)
+			}
+		}
+		if d := day.Weekday(); in && d != time.Saturday && d != time.Sunday {
+			return Busy
+		}
+	}
+	return Idle
+}

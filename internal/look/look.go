@@ -58,6 +58,7 @@ type Words struct {
 	Themes                                                     [4]string // in the order offered
 	// Choosing what the panels show.
 	Choose, ShowAll, PanelNote, ShowInPanel, InPanel string
+	MenuBar, QuietClosed                             string
 	// Of a rise and a fall, plain only.
 	Tones     string
 	ToneNames [3]string
@@ -80,6 +81,7 @@ var plainWords = Words{
 	Opacity: "不透明度", OpacityNote: "鼠标停上去会恢复清晰", Shortcuts: "快捷键", ShowKey: "显示 / 收起浮窗", General: "通用", AtLogin: "开机自动启动",
 	Themes: [4]string{"蓝灰", "石墨", "纸墨", "终端"},
 	Choose: "挑选", ShowAll: "全部显示", PanelNote: "浮窗也只显示这几只", ShowInPanel: "在浮窗里显示", InPanel: "浮窗里有",
+	MenuBar: "菜单栏", QuietClosed: "休市时只留图标",
 	Tones: "涨跌色", ToneNames: [3]string{"红涨绿跌", "绿涨红跌", "不上色"},
 }
 
@@ -100,6 +102,7 @@ var veiledWords = Words{
 	Opacity: "Opacity", OpacityNote: "Solid under the pointer", Shortcuts: "Shortcuts", ShowKey: "Show or hide panel", General: "General", AtLogin: "Open at login",
 	Themes: [4]string{"Slate", "Graphite", "Paper", "Console"},
 	Choose: "Choose", ShowAll: "Show all", PanelNote: "Also in the floating panel", ShowInPanel: "Show in panel", InPanel: "In panel",
+	MenuBar: "Menu bar", QuietClosed: "Icon only when idle",
 }
 
 // Mac is whether this is macOS, which names some things differently.

@@ -75,6 +75,7 @@ type editor struct {
 	mode             *ui.Signal[int]
 	tones            *ui.Signal[int]
 	choosing         *ui.Signal[bool] // the small panel is being chosen for
+	quiet            *ui.Signal[bool] // the icon alone while closed
 	protect          *ui.Signal[bool]
 	pinned           *ui.Signal[bool]
 	opacity          *ui.Signal[float64] // in percent
@@ -100,7 +101,7 @@ func newEditor() editor {
 		asking:      ui.NewSignal(false), naming: ui.NewSignal(false), name: ui.NewSignal(""),
 		settings: ui.NewSignal(false), appearance: ui.NewSignal(0), protect: ui.NewSignal(true),
 		hideKey: ui.NewSignal(ui.KeyShortcut{}), lookKey: ui.NewSignal(ui.KeyShortcut{}), showKey: ui.NewSignal(ui.KeyShortcut{}),
-		mode: ui.NewSignal(0), tones: ui.NewSignal(0), choosing: ui.NewSignal(false), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
+		mode: ui.NewSignal(0), tones: ui.NewSignal(0), choosing: ui.NewSignal(false), quiet: ui.NewSignal(false), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
 		loginNote: ui.NewSignalFunc(say(nil), nil), updateNote: ui.NewSignalFunc(say(nil), nil),
 	}
 }
@@ -404,6 +405,7 @@ func (a *app) holdingOf(l look.Look, code string) {
 }
 
 func (a *app) pin(code string) {
+	a.showTitle()
 	a.save(func(d *store.Data) error { d.MenuBar = code; return nil })
 }
 
@@ -553,6 +555,7 @@ func (a *app) openSettings() {
 	e.mode.Set(max(0, slices.Index(modes, a.data.Mode)))
 	e.tones.Set(max(0, slices.Index(tones, a.data.Tones)))
 	e.pinned.Set(a.data.Pinned)
+	e.quiet.Set(a.data.QuietClosed)
 	e.opacity.Set(float64(100 - a.data.Faded()))
 	e.atLogin.Set(mygo.App.OpenAtLogin())
 	e.loginNote.Set(nil)
@@ -722,6 +725,15 @@ func (a *app) settingsDialog(l look.Look) {
 						ui.Text(strconv.Itoa(int(e.opacity.Get()))+"%").Style(digits, s.Width(38), s.TextAlign(s.End))
 					})
 				})
+				// Only macOS has a title beside the icon.
+				if look.Mac {
+					heading(w.MenuBar)
+					row(w.QuietClosed, "", func() {
+						ui.Switch(e.quiet, "").Label(w.QuietClosed).OnChange(func() {
+							a.save(func(d *store.Data) error { d.QuietClosed = e.quiet.Peek(); return nil })
+						})
+					})
+				}
 				heading(w.Shortcuts)
 				row(w.ShowKey, "", func() { ui.ShortcutRecorder(e.showKey).Label(w.ShowKey) })
 				row(w.HideKey, "", func() { ui.ShortcutRecorder(e.hideKey).Label(w.HideKey) })

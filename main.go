@@ -33,8 +33,10 @@ const (
 	lookKey     = "Ctrl+Alt+M"
 	showKey     = "Ctrl+Alt+P"
 	ratesEvery  = time.Hour
-	ratesRetry  = 10 * time.Minute
-	ratesFile   = "rates.json"
+	// How long a title picked by hand shows though its market is closed.
+	titleFor   = 10 * time.Second
+	ratesRetry = 10 * time.Minute
+	ratesFile  = "rates.json"
 )
 
 // trayIcon is black on transparent for macOS to tint, two pixels a point.
@@ -89,6 +91,8 @@ type app struct {
 	release   func() // of Power.KeepRunning, nil while idle
 	// onMain runs a function on the main thread.
 	onMain func(func())
+	now    func() time.Time // the menu bar's clock
+	titled time.Time        // until when it shows a closed market
 
 	// Set by the hide shortcut, with what to bring back.
 	hidden, restorePanel, restoreWindow, restoreFloat bool
@@ -128,6 +132,7 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 		upd:          ui.NewSignal(updateView{}),
 		taken:        ui.NewSignalFunc(say(nil), nil),
 		onMain:       mygo.RunOnMain,
+		now:          time.Now,
 		settingsPath: vscode.DefaultPath(),
 		drawn:        ui.NewSignal(0),
 		fetching:     map[string]bool{}, slot: make(chan struct{}, 1), abbrTried: map[string]bool{},
@@ -184,7 +189,18 @@ func (a *app) title() string {
 	case a.data.MenuBar == "":
 		return look.AppName
 	}
-	return a.look().Tray(a.quotes.Snapshot([]string{a.data.MenuBar})[0])
+	q := a.quotes.Snapshot([]string{a.data.MenuBar})[0]
+	if now := a.now(); a.data.QuietClosed && !now.Before(a.titled) && quote.Closed(q.Code, now, q.Time) {
+		return "" // the icon alone
+	}
+	return a.look().Tray(q)
+}
+
+// showTitle has the title show for a while though the market is closed, or
+// picking another code would look like nothing.
+func (a *app) showTitle() {
+	a.titled = a.now().Add(titleFor)
+	time.AfterFunc(titleFor, func() { a.onMain(a.retitle) })
 }
 
 func (a *app) retitle() {
@@ -290,6 +306,8 @@ func (a *app) tick() {
 		a.release()
 		a.release = nil
 	}
+	// With nothing answering, only this puts the title away at the close.
+	a.retitle()
 	a.fetchSeries()
 	a.fetchCandles()
 	a.checkDue(time.Now())

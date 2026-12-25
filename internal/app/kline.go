@@ -16,6 +16,8 @@ import (
 const (
 	klineFile  = "kline.json"
 	klinePause = 300 * time.Millisecond // a list leafed through asks for none
+	// candleVersion grows as candles gain what older ones lack: 1 is volume.
+	candleVersion = 1
 )
 
 // The periods of the detail. Each opening of the window starts live.
@@ -27,6 +29,7 @@ const (
 
 // candleSet is what is had of one code. Averages are not kept.
 type candleSet struct {
+	Version     int
 	Symbol      string // what the requests call it
 	Days, Weeks []quote.Candle
 	Day, Week   quote.CandleFetch
@@ -170,7 +173,7 @@ func (a *app) gotCandles(code, symbol string, week bool, candles []quote.Candle,
 		return // nothing was sent
 	}
 	c := (*k.sets)[code]
-	c.Symbol = symbol
+	c.Version, c.Symbol = candleVersion, symbol
 	f, had := &c.Day, &c.Days
 	if week {
 		f, had = &c.Week, &c.Weeks
@@ -215,6 +218,13 @@ func (a *app) readCandles() {
 	sets := map[string]candleSet{}
 	if !a.data.ReadCache(klineFile, &sets) || sets == nil {
 		sets = map[string]candleSet{}
+	}
+	// Clearing the record of the fetch alone would not do: none is asked for
+	// at a weekend while there are old ones to show.
+	for code, c := range sets {
+		if c.Version != candleVersion {
+			sets[code] = candleSet{Version: candleVersion, Symbol: c.Symbol}
+		}
 	}
 	a.kline.sets = &sets
 }

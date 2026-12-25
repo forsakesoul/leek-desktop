@@ -20,6 +20,9 @@ const (
 	chartMax     = 520 // of the detail
 	axisRoom     = 44  // of the values beside the plot
 	chartHeight  = 240
+	datesHeight  = 18 // of chartHeight, below the plot
+	volumeHeight = 34 // of the plot, at its foot
+	volumeGap    = 8  // between the volume and the candles
 	labelApart   = 38 // between two months on the axis
 )
 
@@ -131,6 +134,21 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 		xs[i] = (float32(candlesShown-len(shown)+i) + .5) / candlesShown
 	}
 
+	var most float64
+	if !l.Veiled {
+		for _, c := range shown {
+			most = max(most, c.Volume)
+		}
+	}
+	// The volume takes the foot of the plot, and the prices what is above.
+	var floor, volumeTop float32
+	if most > 0 {
+		const plot = chartHeight - datesHeight
+		volumeTop, floor = volumeHeight/float32(plot), (volumeHeight+volumeGap)/float32(plot)
+	}
+	at := func(v float64) float32 { return floor + (1-floor)*y.At(v) }
+	marks, room := a.marks(l, code, q, period)
+
 	before := func(i int) float64 {
 		if from+i == 0 {
 			return 0
@@ -203,7 +221,11 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 		if l.Veiled && v >= 1000 {
 			decimals = max(1, places(step/1000))
 		}
-		axes.Right = append(axes.Right, chart.Tick{At: y.At(v), Value: v, Label: l.Figure(v, decimals)})
+		axes.Right = append(axes.Right, chart.Tick{At: at(v), Value: v, Label: l.Figure(v, decimals)})
+	}
+	prices := len(axes.Right)
+	if most > 0 {
+		axes.Right = append(axes.Right, chart.Tick{At: volumeTop / 2}) // the volume's number: no label of its own
 	}
 	// A month, or a quarter of weeks, each where it begins.
 	group := func(t time.Time) int {
@@ -224,20 +246,32 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 		last = at
 	}
 	axes.Label = func(_ chart.Side, t chart.Tick) {
-		ui.Text(t.Label).Style(muted, digits, s.FontSize(10.5), s.NoWrap(true))
+		if t.Label != "" {
+			ui.Text(t.Label).Style(muted, digits, s.FontSize(10.5), s.NoWrap(true))
+			return
+		}
+		// That of the day pointed at, or else of the latest.
+		ui.Dynamic(func() {
+			i := a.edit.hover.Get()
+			if i < 0 || i >= len(shown) {
+				i = len(shown) - 1
+			}
+			text := l.Big(shown[i].Volume)
+			ui.Text(text).Style(muted, digits, s.FontSize(10.5), s.NoWrap(true)).Label(l.VolumeName() + " " + text)
+		})
 	}
 
 	chart.Plot(axes, func(area ui.Element) {
 		area.Draw(func(p *ui.Painter, r ui.Rect) {
 			t := p.Theme()
-			for _, tick := range axes.Right {
+			for _, tick := range axes.Right[:prices] {
 				p.Line(r.X, chart.Y(r, tick.At), r.X+r.W, chart.Y(r, tick.At), 1, t.Border)
 			}
 			fractions := func(v []float64) []float32 {
 				out := make([]float32, len(v))
 				for i := range v {
 					if out[i] = float32(math.NaN()); !math.IsNaN(v[i]) {
-						out[i] = y.At(v[i])
+						out[i] = at(v[i])
 					}
 				}
 				return out
@@ -256,8 +290,8 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 			body := max(1, r.W/candlesShown*.68)
 			for i, c := range shown {
 				x := chart.X(r, xs[i])
-				top, bottom := chart.Y(r, y.At(max(c.Open, c.Close))), chart.Y(r, y.At(min(c.Open, c.Close)))
-				high, low := chart.Y(r, y.At(c.High)), chart.Y(r, y.At(c.Low))
+				top, bottom := chart.Y(r, at(max(c.Open, c.Close))), chart.Y(r, at(min(c.Open, c.Close)))
+				high, low := chart.Y(r, at(c.High)), chart.Y(r, at(c.Low))
 				color := t.Danger
 				if c.Close < c.Open {
 					color = t.Success
@@ -271,9 +305,20 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 				} else {
 					p.Fill(box, color, 0)
 				}
+				if c.Volume > 0 {
+					from := chart.Y(r, volumeTop*float32(c.Volume/most))
+					p.Fill(ui.Rect{X: x - body/2, Y: from, W: body, H: max(1, r.Y+r.H-from)}, color.Alpha(.7), 0)
+				}
 			}
 			for n := range averages {
 				p.StrokePath(chart.Line(r, xs, fractions(means[n]), chart.CurveLinear), 1.3, averageColor(t, n))
+			}
+			// Over the candles, and at their end alone: the past is at
+			// adjusted prices, which a cost is not.
+			for _, m := range marks {
+				if m.price >= y.Lo && m.price <= y.Hi {
+					markLine(p, m, r.X+r.W*(1-recentPart), r.X+r.W, chart.Y(r, at(m.price)))
+				}
 			}
 		})
 		chart.Select(area, chart.Selection{Index: a.edit.hover, Xs: func() []float32 { return xs }, Label: l.Words().Chart, Describe: describe})
@@ -287,4 +332,5 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 	if last := all[len(all)-1]; !q.Time.IsZero() && last.Day < tradingDay(code, q.Time) {
 		ui.Text(l.UpTo(dayOf(last))).Style(muted)
 	}
+	markNotes(l, marks, room, period, y.Lo, y.Hi, width)
 }

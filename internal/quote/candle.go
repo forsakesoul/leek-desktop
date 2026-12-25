@@ -29,6 +29,7 @@ const (
 type Candle struct {
 	Day                    string
 	Open, High, Low, Close float64
+	Volume                 float64 // in shares
 }
 
 // HasCandles reports whether there can be candles for code: coins have the
@@ -98,8 +99,14 @@ func parseCandles(symbol, period, body string) ([]Candle, error) {
 	var rows [][]json.RawMessage
 	_ = json.Unmarshal(raw, &rows) // anything else is no candles
 	var out []Candle
+	// Volumes of the mainland are in Tencent's lots, others in shares.
+	lot := 1.0
+	if isAShare(symbol) {
+		lot = lotOf(symbol) * indexLot(symbol)
+	}
 	for _, row := range rows {
 		if c, ok := parseCandle(row); ok {
+			c.Volume *= lot
 			out = append(out, c)
 		}
 	}
@@ -109,8 +116,8 @@ func parseCandles(symbol, period, body string) ([]Candle, error) {
 	return out, nil
 }
 
-// parseCandle reads date, open, close, high, low; what follows differs by
-// market. Old adjusted prices may be negative, and are kept.
+// parseCandle reads date, open, close, high, low and volume; what follows
+// differs by market. Old adjusted prices may be negative, and are kept.
 func parseCandle(row []json.RawMessage) (Candle, bool) {
 	if len(row) < 5 {
 		return Candle{}, false
@@ -131,7 +138,12 @@ func parseCandle(row []json.RawMessage) (Candle, bool) {
 			return Candle{}, false
 		}
 	}
-	return Candle{Day: day.Format("20060102"), Open: v[0], Close: v[1], High: v[2], Low: v[3]}, true
+	c := Candle{Day: day.Format("20060102"), Open: v[0], Close: v[1], High: v[2], Low: v[3]}
+	var volume string
+	if len(row) > 5 && json.Unmarshal(row[5], &volume) == nil {
+		c.Volume, _ = strconv.ParseFloat(volume, 64)
+	}
+	return c, true
 }
 
 // WithQuote puts the day of q at the end of days, leaving days as it was.
@@ -149,7 +161,7 @@ func WithQuote(days []Candle, q Quote, now time.Time) []Candle {
 			return days
 		}
 	}
-	today := Candle{Day: day, Open: q.Open, High: q.High, Low: q.Low, Close: q.Price}
+	today := Candle{Day: day, Open: q.Open, High: q.High, Low: q.Low, Close: q.Price, Volume: q.Volume * indexLot(q.Code)}
 	last := days[n-1]
 	switch {
 	case day == last.Day:
@@ -175,6 +187,7 @@ func Weeks(days []Candle) []Candle {
 		w := &out[n-1]
 		w.Day, w.Close = d.Day, d.Close
 		w.High, w.Low = max(w.High, d.High), min(w.Low, d.Low)
+		w.Volume += d.Volume
 	}
 	if len(days) >= dayCount {
 		return out[1:]

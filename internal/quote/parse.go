@@ -297,15 +297,7 @@ func parseTencent(code, value string) (Quote, bool) {
 			}
 		}
 		q = build(code, f[1], f[5], f[4], price, f[33], f[34])
-		// Tencent counts lots, of 10 for bonds and repos, except on these.
-		lot := 100.0
-		switch {
-		case hasAnyPrefix(code, "sh000", "sh688", "sh689"):
-			lot = 1
-		case hasAnyPrefix(code, "sh1", "sh204", "sz12", "sz13"):
-			lot = 10
-		}
-		q.Volume = num(f[6]) * lot
+		q.Volume = num(f[6]) * lotOf(code)
 		if deal := strings.Split(f[35], "/"); len(deal) == 3 {
 			q.Amount = num(deal[2])
 		}
@@ -322,6 +314,27 @@ func parseTencent(code, value string) (Quote, bool) {
 		}
 	}
 	return q, true
+}
+
+// lotOf is what Tencent's volume of code counts in: lots, of 10 for bonds and
+// repos, except on these.
+func lotOf(code string) float64 {
+	switch {
+	case hasAnyPrefix(code, "sh000", "sh688", "sh689"):
+		return 1
+	case hasAnyPrefix(code, "sh1", "sh204", "sz12", "sz13"):
+		return 10
+	}
+	return 100
+}
+
+// indexLot turns the volume of a quote into shares: of the Shanghai indices
+// both sources give lots.
+func indexLot(code string) float64 {
+	if strings.HasPrefix(code, "sh000") {
+		return 100
+	}
+	return 1
 }
 
 func hasAnyPrefix(s string, prefixes ...string) bool {

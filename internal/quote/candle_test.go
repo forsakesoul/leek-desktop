@@ -31,9 +31,9 @@ func TestParseCandles(t *testing.T) {
 		count        int
 		last         Candle
 	}{
-		{"kline_a.json", "sh600519", 401, Candle{Day: "20261225", Open: 1518.75, Close: 1533.28, High: 1537.70, Low: 1518}},
-		{"kline_hk.json", "hk00700", 20, Candle{Day: "20261224", Open: 356.8, Close: 359, High: 361.6, Low: 355.8}},
-		{"kline_us.json", "usAAPL.OQ", 20, Candle{Day: "20261224", Open: 343.58, Close: 345.67, High: 345.83, Low: 342.6}},
+		{"kline_a.json", "sh600519", 401, Candle{Day: "20261225", Open: 1518.75, Close: 1533.28, High: 1537.70, Low: 1518, Volume: 2012400}},
+		{"kline_hk.json", "hk00700", 20, Candle{Day: "20261224", Open: 356.8, Close: 359, High: 361.6, Low: 355.8, Volume: 10113183}},
+		{"kline_us.json", "usAAPL.OQ", 20, Candle{Day: "20261224", Open: 343.58, Close: 345.67, High: 345.83, Low: 342.6, Volume: 12929927}},
 	} {
 		got := sample(t, c.file, c.symbol, "day")
 		if len(got) != c.count || got[len(got)-1] != c.last {

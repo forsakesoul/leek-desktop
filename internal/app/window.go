@@ -1432,7 +1432,9 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 						if quote.IsCoin(code) && !l.Veiled {
 							base = w.AtEight + " " + l.Value(series.Prev, q.Decimals)
 						}
-						bigChart(l, series, q.Decimals, r.Line, a.edit.hover, base)
+						marks, room := a.marks(l, code, q, live)
+						lo, hi := bigChart(l, series, q.Decimals, r.Line, a.edit.hover, base, marks)
+						markNotes(l, marks, room, live, lo, hi, width)
 					} else {
 						ui.Text(w.NoSeries).Style(muted)
 					}

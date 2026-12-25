@@ -292,3 +292,45 @@ func TestSettingsSayWhyARestartDidNotHappen(t *testing.T) {
 	})
 	<-done
 }
+
+// The chart's own choices redraw its parts, not the window under the keyboard.
+func TestTheKeysStayPutBesideAChart(t *testing.T) {
+	a, _, _ := charting(t)
+	a.onMain = func(func()) {}
+	tt := ui.NewTester(a.mainView, 980, 700)
+	step := func(key ui.Key) {
+		tt.Key(0, key)
+		tt.Advance(time.Second)
+	}
+	if err := tt.Click("Daily"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Advance(time.Second)
+	if tt.HasText("Trend") {
+		t.Error("the list keeps its trend beside a chart")
+	}
+	step(ui.KeyRight)
+	step(ui.KeyLeft)
+	if got := a.edit.period.Peek(); got != daily {
+		t.Errorf("the arrows left the period at %d", got)
+	}
+	step(ui.KeyRight)
+	if got := a.edit.period.Peek(); got != weekly {
+		t.Errorf("the arrows stopped at %d", got)
+	}
+	codes := a.data.Codes()
+	if err := tt.Click("core/gzmt"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	step(ui.KeyDown)
+	step(ui.KeyDown)
+	if got := a.edit.selected.Peek(); got != codes[2] {
+		t.Errorf("the list stopped at %q, want %q", got, codes[2])
+	}
+	a.edit.period.Set(live)
+	tt.Advance(time.Second)
+	if !tt.HasText("Trend") {
+		t.Error("the list does not get its trend back")
+	}
+}

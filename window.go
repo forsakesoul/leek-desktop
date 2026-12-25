@@ -1088,6 +1088,14 @@ func (a *app) list(l look.Look, filter string, narrow bool) {
 		Label(w.List).Style(s.Grow(1), s.MinHeight(0))
 }
 
+// filterOf is filter, or "all" once what it names is gone.
+func filterOf(data store.Data, filter string) string {
+	if _, ok := group(filter, data); !ok && !slices.Contains(look.Markets, filter) {
+		return "all"
+	}
+	return filter
+}
+
 // detailCode is what the detail is of: the row selected if the filter shows
 // it, or else the first; "" for an empty list.
 func (a *app) detailCode(data store.Data, filter, selected string) string {
@@ -1274,19 +1282,24 @@ func (a *app) mainView() {
 	c := ui.Current()
 	a.useTheme(c)
 	e := &a.edit
+	// Only a change of this width lays the window out again, not every stock
+	// or chart chosen: the slider of the settings loses its drag to that.
+	size := c.Size()
+	side := ui.NewMemo(func() float32 {
+		data, width := a.saved.Get(), size.Get().Width
+		if width >= wideEnough && e.period.Get() != live && quote.HasCandles(a.detailCode(data, filterOf(data, e.filter.Get()), e.selected.Get())) {
+			return chartWidth(width)
+		}
+		return detailWidth
+	})
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Dynamic(func() {
 			l, data := a.viewLook(c), a.saved.Get()
 			w := l.Words()
-			filter := e.filter.Get()
-			if _, ok := group(filter, data); !ok && !slices.Contains(look.Markets, filter) {
-				filter = "all"
-			}
+			filter := filterOf(data, e.filter.Get())
 			wide := c.Size().Get().Width >= wideEnough
-			side, narrow := float32(detailWidth), false
-			if wide && e.period.Get() != live && quote.HasCandles(a.detailCode(data, filter, e.selected.Get())) {
-				side, narrow = chartWidth(c.Size().Get().Width), true
-			}
+			side := side.Get()
+			narrow := side != detailWidth
 			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 				a.sidebar(c, l, data, filter)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {

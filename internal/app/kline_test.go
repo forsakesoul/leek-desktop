@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"io"
@@ -28,7 +28,7 @@ func (f *source) RoundTrip(r *http.Request) (*http.Response, error) {
 	body := ""
 	if len(param) > 1 {
 		f.asked = append(f.asked, param[0]+" "+param[1])
-		file := map[string]string{"day": "internal/quote/testdata/kline_a.json", "week": "internal/quote/testdata/kline_aw.json"}[param[1]]
+		file := map[string]string{"day": "../quote/testdata/kline_a.json", "week": "../quote/testdata/kline_aw.json"}[param[1]]
 		b, err := os.ReadFile(file)
 		if err != nil {
 			return nil, err

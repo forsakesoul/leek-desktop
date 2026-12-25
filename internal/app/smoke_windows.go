@@ -1,5 +1,5 @@
 //go:build smoke
 
-package main
+package app
 
 func signals(*app) {}

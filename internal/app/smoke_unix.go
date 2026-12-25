@@ -1,6 +1,6 @@
 //go:build smoke && !windows
 
-package main
+package app
 
 import (
 	"os"

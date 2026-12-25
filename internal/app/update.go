@@ -1,6 +1,6 @@
 // Updating from the releases: what is shown of it, and what drives mygo.Updater.
 // Nothing here opens a window or tells of anything by itself.
-package main
+package app
 
 import (
 	"context"

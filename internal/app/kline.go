@@ -1,6 +1,6 @@
 // When the days and weeks of the code on show are asked for, and what of them
 // is kept.
-package main
+package app
 
 import (
 	"errors"

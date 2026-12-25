@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	s "github.com/egoist/mygo/style"

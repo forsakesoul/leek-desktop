@@ -7,7 +7,7 @@ go tool mygo dev       # 开发运行
 go vet ./... && go test -race ./...
 ```
 
-界面上的文字和颜色都来自 `internal/look`，换伪装只改这一层。
+应用本体在 `internal/app`，根目录的 `main.go` 只调用它。界面上的文字和颜色都来自 `internal/look`，换伪装只改这一层。
 
 ## 打包
 
@@ -26,7 +26,7 @@ go tool mygo build -platform windows/amd64 -skip-installer -o build/windows
 
 ## 自动化驱动
 
-从外部驱动真实应用（环境变量见 `smoke.go`）：
+从外部驱动真实应用（环境变量见 `internal/app/smoke.go`）：
 
 ```sh
 go build -tags smoke -o /tmp/pulse .

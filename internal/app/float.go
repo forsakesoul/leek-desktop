@@ -1,5 +1,5 @@
 // The floating panel, and what calls it up and puts it away.
-package main
+package app
 
 import (
 	"log"

@@ -7,7 +7,7 @@
 // hide shortcut does; Windows has none of these. LEEK_SHOTS=dir pictures
 // the windows and the settings into dir, then quits. LEEK_THEME=light or dark overrides the system's.
 // Build with -tags smoke.
-package main
+package app
 
 import (
 	"errors"

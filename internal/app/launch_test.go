@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"encoding/json"
@@ -122,7 +122,7 @@ func TestLaunchedByANotification(t *testing.T) {
 
 // Without it the Dock shows an icon until the app is running.
 func TestTheBundleKeepsOutOfTheDock(t *testing.T) {
-	b, err := os.ReadFile("mygo.json")
+	b, err := os.ReadFile("../../mygo.json")
 	if err != nil {
 		t.Fatal(err)
 	}

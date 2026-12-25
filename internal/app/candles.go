@@ -1,5 +1,5 @@
 // The daily and weekly charts of the detail.
-package main
+package app
 
 import (
 	"math"

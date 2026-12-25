@@ -1,5 +1,5 @@
 // Parts the window and the panel share: colors, sparklines and the chart.
-package main
+package app
 
 import (
 	"slices"

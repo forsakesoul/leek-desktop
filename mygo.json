@@ -1,7 +1,7 @@
 {
   "name": "Pulse",
   "identifier": "dev.pulse.desktop",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "out": "build",
   "resources": ["LICENSE", "THIRD_PARTY_NOTICES.md"],
   "macos": {"signCommand": "scripts/sign-macos.sh %1", "infoPlist": {"LSUIElement": true, "LSHasLocalizedDisplayName": true, "CFBundleDevelopmentRegion": "en"}},

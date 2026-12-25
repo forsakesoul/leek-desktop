@@ -1,0 +1,145 @@
+#!/bin/bash
+# Builds and checks the files of a release from a clean clone, and stops before
+# the draft release: release.sh [--trial] <commit>. See docs/release.md.
+#
+#   PULSE_UPDATE_KEY      the file holding the updates' private key
+#   PULSE_SIGN_IDENTITY   the Developer ID Application identity
+#   PULSE_NOTARY_PROFILE  the notarytool keychain profile
+#
+# --trial needs none of them, and makes nothing that may be published.
+set -euo pipefail
+set +x
+
+slug=forsakesoul/leek-desktop
+die() { echo "release: $*" >&2; exit 1; }
+
+trial=
+if [ "${1:-}" = --trial ]; then trial=1; shift; fi
+[ $# = 1 ] || die "usage: release.sh [--trial] <full commit SHA>"
+commit=$1
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || die "give the full commit SHA"
+
+# Only the build gets the key.
+unset MYGO_UPDATER_PRIVATE_KEY
+if [ -n "$trial" ]; then
+	unset PULSE_UPDATE_KEY PULSE_SIGN_IDENTITY PULSE_NOTARY_PROFILE
+else
+	: "${PULSE_UPDATE_KEY:?}" "${PULSE_SIGN_IDENTITY:?}" "${PULSE_NOTARY_PROFILE:?}"
+	[ -r "$PULSE_UPDATE_KEY" ] || die "cannot read the file of PULSE_UPDATE_KEY"
+	export PULSE_SIGN_IDENTITY PULSE_NOTARY_PROFILE
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/pulse-release.XXXXXX")
+src=$work/src out=$work/out dist=$work/dist
+mkdir -p "$out" "$dist"
+git clone -q "https://github.com/$slug" "$src"
+cd "$src"
+git checkout -q --detach "$commit"
+[ "$(git rev-parse HEAD)" = "$commit" ] || die "not the commit asked for"
+git merge-base --is-ancestor "$commit" origin/main || die "the commit is not on main"
+
+json() { plutil -extract "$1" raw -o - "$2"; }
+version=$(json version mygo.json)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version $version is not x.y.z"
+
+mygo=$(go tool -n mygo)
+targets="darwin-arm64 darwin-amd64 windows-amd64"
+build=("$mygo" build -platform darwin/arm64,darwin/amd64,windows/amd64 -skip-dmg -skip-installer -o "$out")
+if [ -n "$trial" ]; then
+	"${build[@]}" >"$work/build.log" 2>&1 || { cat "$work/build.log"; die "build failed"; }
+else
+	public=$(json updates.publicKey mygo.json) || die "mygo.json has no updates.publicKey"
+	json macos.signCommand mygo.json >/dev/null || die "mygo.json has no macos.signCommand: nothing would be notarized"
+	# The last half of an Ed25519 private key is its public key. Signed with
+	# another, no installed app would take the update.
+	[ "$(base64 -D <"$PULSE_UPDATE_KEY" | tail -c 32 | base64)" = "$public" ] ||
+		die "the private key is not the one of updates.publicKey"
+	MYGO_UPDATER_PRIVATE_KEY="$(cat "$PULSE_UPDATE_KEY")" "${build[@]}" >"$work/build.log" 2>&1 ||
+		{ cat "$work/build.log"; die "build failed"; }
+fi
+
+zip_name() {
+	case $1 in
+	darwin-arm64) echo Pulse-macos-apple-silicon.zip ;;
+	darwin-amd64) echo Pulse-macos-intel.zip ;;
+	windows-amd64) echo Pulse-windows-x64.zip ;;
+	esac
+}
+
+for target in $targets; do
+	stage=$work/stage/$target check=$work/check/$target from=$work/from/$target
+	mkdir -p "$stage" "$check" "$from"
+	archive=$out/$target/pulse-$version-$target.tar.gz
+
+	# The download is what the update installs, unpacked from its archive.
+	if [ -f "$archive" ]; then
+		tar -xzf "$archive" -C "$from"
+	else
+		[ -n "$trial" ] || die "$target has no update archive"
+		case $target in
+		darwin-*) ditto "$out/$target/Pulse.app" "$from/Pulse.app" ;;
+		*) cp -R "$out/$target/." "$from/" ;;
+		esac
+	fi
+	zip=$dist/$(zip_name "$target")
+	case $target in
+	darwin-*) ditto -c -k --norsrc --noextattr --keepParent "$from/Pulse.app" "$zip" ;;
+	*)
+		cp -R "$from" "$stage/Pulse"
+		(cd "$stage" && zip -qrX "$zip" Pulse)
+		;;
+	esac
+
+	echo "== $target"
+	case $target in
+	darwin-*)
+		ditto -x -k "$zip" "$check"
+		app=$check/Pulse.app
+		diff -r "$from/Pulse.app" "$app" || die "$target: the zip differs from the archive"
+		codesign --verify --deep --strict "$app" || die "$target: bad signature"
+		[ "$(json CFBundleShortVersionString "$app/Contents/Info.plist")" = "$version" ] || die "$target: wrong version"
+		arch=arm64
+		[ "$target" = darwin-arm64 ] || arch=x86_64
+		[ "$(lipo -archs "$app/Contents/MacOS/Pulse")" = "$arch" ] || die "$target: wrong architecture"
+		if [ -z "$trial" ]; then
+			# The details name the signer, and are not printed.
+			details=$(codesign -dvv "$app" 2>&1)
+			grep -q '^Authority=Developer ID Application' <<<"$details" || die "$target: not signed with a Developer ID"
+			grep -q 'flags=.*runtime' <<<"$details" || die "$target: no hardened runtime"
+			xcrun stapler validate -q "$app" || die "$target: not stapled"
+			spctl --assess --type execute "$app" || die "$target: Gatekeeper refuses it"
+		fi
+		;;
+	*)
+		unzip -q "$zip" -d "$check"
+		diff -r "$from" "$check/Pulse" || die "$target: the zip differs from the archive"
+		file "$check/Pulse/Pulse.exe" | grep -q 'PE32+.*x86-64' || die "$target: wrong architecture"
+		[ -f "$check/Pulse/.mygo-files" ] || [ -n "$trial" ] || die "$target: no .mygo-files"
+		;;
+	esac
+
+	if [ -f "$archive" ]; then
+		manifest=$out/$target/update-$target.json
+		[ "$(json version "$manifest")" = "$version" ] || die "$target: manifest version"
+		[ "$(json size "$manifest")" = "$(stat -f %z "$archive")" ] || die "$target: manifest size"
+		[ "$(json url "$manifest")" = "https://github.com/$slug/releases/download/v$version/$(basename "$archive")" ] ||
+			die "$target: manifest address"
+		cp "$archive" "$manifest" "$dist/"
+	fi
+	echo ok
+done
+
+cd "$dist"
+shasum -a 256 ./*
+if [ -n "$trial" ]; then
+	echo
+	echo "TRIAL: unsigned and unnotarized, not to be published. In $dist"
+	exit 0
+fi
+[ "$(ls | wc -l | tr -d ' ')" = 9 ] || die "not the 9 files of a release"
+cat <<NEXT
+
+Checked. In $dist
+Nothing is published yet. Next, a draft with all 9 files:
+  gh release create v$version --repo $slug --target $commit --draft --title $version --notes '' "$dist"/*
+NEXT

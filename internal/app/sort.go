@@ -28,6 +28,7 @@ type sorting struct {
 	touched time.Time            // the last click or key on the list or ‹ ›
 	lists   int                  // lists on screen
 	inside  bool                 // the pointer is in the list
+	blank   []string             // those without a price when it was
 }
 
 func newSorting() sorting {
@@ -75,14 +76,19 @@ func (a *app) resort() {
 		}
 		return by * cmp.Compare(q.Percent, p.Percent)
 	})
+	a.sort.blank = slices.DeleteFunc(slices.Clone(codes), func(c string) bool { return prices[c].Price > 0 })
 	a.sort.order.Set(codes)
 	a.sort.at = a.now()
 }
 
-// settled resorts when nobody can be about to click a row.
+// settled resorts when nobody can be about to click a row. A code's first
+// price does not wait out the time since the last sort, or one just added
+// would stay at the bottom until the quotes of closed markets come round.
 func (a *app) settled() {
 	s, e, now := &a.sort, &a.edit, a.now()
-	busy := s.lists == 0 || s.inside || now.Sub(s.at) < resortEvery || now.Sub(s.touched) < resortEvery
+	prices := a.prices.Peek()
+	priced := slices.ContainsFunc(s.blank, func(c string) bool { return prices[c].Price > 0 })
+	busy := s.lists == 0 || s.inside || !priced && now.Sub(s.at) < resortEvery || now.Sub(s.touched) < resortEvery
 	for _, open := range []*ui.Signal[bool]{e.asking, e.naming, e.holding, e.importing, e.restoring, e.ruling, e.settings, e.choosing} {
 		busy = busy || open.Peek()
 	}
@@ -104,7 +110,7 @@ func (a *app) sortNext() {
 func (a *app) sortHead(l look.Look) {
 	ui.Dynamic(func() {
 		by := a.sort.by.Get()
-		style := []s.Attr{s.Radius(4), s.Shrink(0), s.TextColor(s.Palette.TextMuted), s.Hover(s.TextColor(s.Palette.Text))}
+		style := []s.Attr{muted, s.Radius(4), s.Shrink(0), s.Hover(s.TextColor(s.Palette.Text))}
 		if by != 0 {
 			style = append(style, s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
 		}

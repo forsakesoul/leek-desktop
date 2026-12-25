@@ -1221,7 +1221,7 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 		ui.Dynamic(func() {
 			var gain func()
 			narrow := shape().tight
-			if !shape().noGain && !l.Veiled && len(a.saved.Get().Holdings) > 0 {
+			if !shape().noGain && !l.Veiled && len(a.layout.Get().Holdings) > 0 {
 				gain = head(w.Today)
 			}
 			trend := head(w.Trend)
@@ -1254,9 +1254,10 @@ func (a *app) rows(l look.Look, filter string, shape func() listShape, codes fun
 	a.sort.lists++
 	ui.OnCleanup(func() { a.sort.lists, a.sort.inside = a.sort.lists-1, false })
 	// The arrows move the mark without a click.
-	ui.Effect(func() {
-		a.edit.selected.Get()
-		a.touch()
+	ui.Watch(a.edit.selected.Get, func(code, _ string) {
+		if code != a.edit.opened.Peek() {
+			a.touch()
+		}
 	})
 	list := ui.List(codes, func(code string) string { return code }, func(code string, r ui.ListRow) {
 		r.Element().ContextMenu(func(m *ui.Menu) {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"log"
 	"reflect"
 	"slices"
@@ -58,6 +59,7 @@ func (a *app) replace(kind string, edit func(*store.Data)) error {
 	a.edit.note.Set(nil)
 	clear(a.abbrTried)
 	a.closeDetail()
+	a.sort.touched = time.Time{} // that was no click on the list
 	a.saved.Set(a.data.Clone())
 	a.expireUndo()
 	a.update()
@@ -88,7 +90,7 @@ func (a *app) exportBackup() {
 	go func() {
 		path, err := askSave(options)
 		if err == nil && path != "" {
-			err = store.WriteFile(path, b)
+			err = store.ExportFile(path, b)
 		}
 		a.onMain(func() {
 			a.picking = false
@@ -209,7 +211,8 @@ func (a *app) removed(l look.Look, after store.Data) []string {
 	var names []string
 	for _, c := range a.data.Codes() {
 		if !slices.Contains(kept, c) {
-			names = append(names, quoteOf(a.prices.Peek(), c).Name)
+			// A source may answer with no name.
+			names = append(names, cmp.Or(quoteOf(a.prices.Peek(), c).Name, c))
 		}
 	}
 	return names

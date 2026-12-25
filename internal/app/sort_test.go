@@ -11,6 +11,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"leek-desktop/internal/quote"
+	"leek-desktop/internal/store"
+	"leek-desktop/internal/vscode"
 )
 
 const (
@@ -331,4 +333,84 @@ func TestEqualsStayAsByHand(t *testing.T) {
 	a.sort.by.Set(highFirst)
 	a.resort()
 	wantOrder(t, "equals", a.sort.order.Peek()[:40], want)
+}
+
+// The head is not made anew as a name is written, or the press is lost.
+func TestTheHeadTakesAClickOverAWrittenName(t *testing.T) {
+	a := newTestApp(t)
+	a.data.Plain = true
+	a.saved.Set(a.data.Clone())
+	a.closeDetail()
+	tt := ui.NewTester(a.mainView, wideW, 800)
+	tt.Frame()
+	head, ok := tt.Find("按涨跌幅排序，默认顺序")
+	if !ok {
+		t.Fatal(tt.Texts())
+	}
+	tt.Press(head.Center(), 0)
+	a.data.Aliases["sz000001"] = "payh"
+	a.write()
+	tt.Frame()
+	tt.Release(head.Center())
+	if a.sort.by.Peek() != highFirst {
+		t.Fatal("the click was lost")
+	}
+}
+
+// restored is the sorted window just after a backup brought in usr_msft,
+// which has no price yet, and the pointer elsewhere.
+func restored(t *testing.T) (a *app, tt *ui.Tester) {
+	a, tt, pass := ranked(t, wideW)
+	a.write()
+	press(t, tt, byHand)
+	press(t, tt, label(tt, "hk00700")) // a click on the list just before
+	a.closeDetail()
+	pass(time.Minute)
+	a.edit.backup.Set(&vscode.Backup{Data: store.Data{
+		Stocks: []string{"sh600519", "sh000001", "usr_msft"}, FundGroups: []store.Group{},
+		Aliases: map[string]string{"sh600519": "n-sh600519", "sh000001": "n-sh000001", "usr_msft": "n-usr_msft"},
+	}})
+	a.applyRestore()
+	// The store of a test is empty: these are the prices kept on show.
+	changes(a, map[string]float64{"sh600519": 1, "sh000001": -2})
+	a.resort()
+	tt.MoveTo(ui.Point{X: 20, Y: 20})
+	wantOrder(t, "with no price", screen(t, a, tt), []string{"sh600519", "sh000001", "usr_msft"})
+	return a, tt
+}
+
+var arrived = map[string]float64{"sh600519": 1, "sh000001": -2, "usr_msft": 1.4}
+
+func TestAFirstPriceTakesItsPlace(t *testing.T) {
+	a, tt := restored(t)
+	changes(a, arrived)
+	a.settled() // no time has passed, and the restore was no click on the list
+	wantOrder(t, "priced", screen(t, a, tt), []string{"usr_msft", "sh600519", "sh000001"})
+}
+
+func TestAFirstPriceMovesNothingUnderTheHand(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		do   func(a *app, tt *ui.Tester)
+	}{
+		{"the pointer over the list", func(a *app, tt *ui.Tester) { tt.MoveTo(rowAt(t, tt, "sh000001")) }},
+		{"a row just clicked", func(a *app, tt *ui.Tester) {
+			press(t, tt, label(tt, "sh000001"))
+			tt.MoveTo(ui.Point{X: 20, Y: 20})
+		}},
+		{"an arrow just pressed", func(a *app, tt *ui.Tester) {
+			press(t, tt, label(tt, "sh000001"))
+			a.sort.touched = time.Time{}
+			tt.Key(0, ui.KeyDown)
+			tt.MoveTo(ui.Point{X: 20, Y: 20})
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, tt := restored(t)
+			c.do(a, tt)
+			changes(a, arrived)
+			a.settled()
+			wantOrder(t, "priced", screen(t, a, tt), []string{"sh600519", "sh000001", "usr_msft"})
+		})
+	}
 }

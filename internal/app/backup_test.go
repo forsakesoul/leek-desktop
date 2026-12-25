@@ -283,3 +283,28 @@ func TestARestoreStartsTheWindowOver(t *testing.T) {
 		t.Error("an undo of what is no longer there")
 	}
 }
+
+func TestAnUnnamedCodeIsListedByItsCode(t *testing.T) {
+	a := newTestApp(t)
+	a.data.Stocks, a.data.FundGroups = []string{"sh600519"}, nil
+	a.prices.Set(map[string]quote.Quote{"sh600519": {Code: "sh600519"}})
+	if got := a.removed(a.look(), store.Data{}); !slices.Equal(got, []string{"sh600519"}) {
+		t.Errorf("%q", got)
+	}
+}
+
+// A name as long as the system allows has no room for one beside it, which
+// is how this tells that none was made.
+func TestAnExportMakesNoSecondFile(t *testing.T) {
+	a := newTestApp(t)
+	path := filepath.Join(t.TempDir(), strings.Repeat("a", 250)+".json")
+	defer func(was func(mygo.SaveDialogOptions) (string, error)) { askSave = was }(askSave)
+	askSave = func(mygo.SaveDialogOptions) (string, error) { return path, nil }
+	done := make(chan func(), 1)
+	a.onMain = func(fn func()) { done <- fn }
+	a.exportBackup()
+	(<-done)()
+	if _, err := os.Stat(path); err != nil || a.edit.backupNote.Peek() != nil {
+		t.Fatal("not written", err)
+	}
+}

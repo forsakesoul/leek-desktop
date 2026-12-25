@@ -188,6 +188,9 @@ func (s *Store) Forget(codes []string) {
 	defer s.mu.Unlock()
 	for _, c := range codes {
 		delete(s.quotes, c)
+		// Or a group left alone while closed is not asked for it.
+		g := groupOf(c)
+		s.last[g] = slices.DeleteFunc(slices.Clone(s.last[g]), func(o string) bool { return o == c })
 	}
 }
 

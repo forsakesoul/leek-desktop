@@ -87,6 +87,30 @@ func (s *Store) Keep(kind string) error {
 	return s.write(name, b)
 }
 
+// Swapped by a test, to fail a write.
+var syncFile = (*os.File).Sync
+
+// ExportFile is WriteFile for a file the user chose. One not there yet is
+// made under its own name: a second file beside it is one more for the system
+// to ask leave for.
+func ExportFile(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return WriteFile(path, b)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = syncFile(f)
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		os.Remove(path)
+	}
+	return err
+}
+
 // WriteFile writes beside path and renames over it, readable by the user
 // alone: what was there stays unless all of b is on disk.
 func WriteFile(path string, b []byte) error {

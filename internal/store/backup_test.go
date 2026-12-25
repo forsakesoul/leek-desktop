@@ -153,3 +153,42 @@ func TestTheMenuBarStaysOnSomethingListed(t *testing.T) {
 		t.Error(d.MenuBar)
 	}
 }
+
+func TestAnExportIsMadeUnderItsOwnName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "backup.json")
+	defer func(was func(*os.File) error) { syncFile = was }(syncFile)
+	var beside []string
+	fail := errors.New("disk")
+	syncFile = func(*os.File) error {
+		left, _ := os.ReadDir(dir)
+		for _, f := range left {
+			beside = append(beside, f.Name())
+		}
+		return fail
+	}
+	if err := ExportFile(path, []byte("new")); !errors.Is(err, fail) {
+		t.Fatal(err)
+	}
+	if !slices.Equal(beside, []string{"backup.json"}) {
+		t.Error("written by way of", beside)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("half a backup is left")
+	}
+	syncFile = (*os.File).Sync
+	if err := ExportFile(path, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(path)
+	if b, _ := os.ReadFile(path); string(b) != "new" || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("%q %v", b, info.Mode())
+	}
+	// One there already is replaced whole.
+	if err := ExportFile(path, []byte("newer")); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "newer" {
+		t.Errorf("%q", b)
+	}
+}

@@ -187,6 +187,7 @@ func (a *app) change(edit func(*store.Data) error) bool {
 	if !a.save(edit) {
 		return false
 	}
+	a.resortNew()
 	a.settle(at)
 	a.tick()
 	a.backfill()
@@ -220,6 +221,9 @@ func shown(data store.Data, filter string) []string {
 // move reorders what filter shows, writing it back into the whole order.
 // Across stocks and funds there is no order to write, so that does nothing.
 func (a *app) move(filter string, rows []int, to int) {
+	if a.sort.by.Peek() != 0 {
+		return // the rows are not where their order by hand has them
+	}
 	a.change(func(d *store.Data) error {
 		if g, ok := group(filter, *d); ok {
 			codes := d.FundGroups[g].Codes
@@ -1145,7 +1149,7 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 			if narrow {
 				trend = nil
 			}
-			a.columns(head(w.Name), trend, head(w.Price), head(w.Change), gain)
+			a.columns(head(w.Name), trend, head(w.Price), func() { a.sortHead(l) }, gain)
 		})
 	})
 	divider()
@@ -1160,15 +1164,34 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 	})
 	// The rows are of codes alone, and only what is in them follows the
 	// quotes: a row made anew between press and release loses the click.
-	codes := func() []string { return shown(a.layout.Get(), filter) }
-	ui.List(codes, func(code string) string { return code }, func(code string, r ui.ListRow) {
+	codes := func() []string { return a.arrange(shown(a.layout.Get(), filter)) }
+	// A list is made for each order: it starts at its top, and takes a drag
+	// only in the order by hand.
+	ui.DynamicOn(a.sort.by.Get, func(by int) { a.rows(l, filter, shape, codes, by) })
+}
+
+func (a *app) rows(l look.Look, filter string, shape func() listShape, codes func() []string, by int) {
+	w := l.Words()
+	a.sort.lists++
+	ui.OnCleanup(func() { a.sort.lists, a.sort.inside = a.sort.lists-1, false })
+	// The arrows move the mark without a click.
+	ui.Effect(func() {
+		a.edit.selected.Get()
+		a.touch()
+	})
+	list := ui.List(codes, func(code string) string { return code }, func(code string, r ui.ListRow) {
 		r.Element().ContextMenu(func(m *ui.Menu) {
+			a.touch()
 			i := slices.Index(shown(a.data.Data, filter), code)
 			m.Item(w.Pin).Disabled(code == a.data.MenuBar).OnClick(func() { a.pin(code) })
 			m.Item(w.ShowInPanel).Checked(slices.Contains(a.data.PanelCodes(), code)).OnClick(func() { a.pick(code) })
 			m.Separator()
-			m.Item(w.MoveUp).Disabled(i <= 0).OnClick(func() { a.move(filter, []int{i}, i-1) })
-			m.Item(w.MoveDown).Disabled(i < 0 || i+1 >= len(shown(a.data.Data, filter))).OnClick(func() { a.move(filter, []int{i}, i+2) })
+			if by != 0 {
+				m.Item(l.ManualOrder()).OnClick(func() { a.sort.by.Set(0) })
+			} else {
+				m.Item(w.MoveUp).Disabled(i <= 0).OnClick(func() { a.move(filter, []int{i}, i-1) })
+				m.Item(w.MoveDown).Disabled(i < 0 || i+1 >= len(shown(a.data.Data, filter))).OnClick(func() { a.move(filter, []int{i}, i+2) })
+			}
 			m.Item(w.Rename).OnClick(func() { a.rename(code) })
 			m.Separator()
 			m.Item(w.Remove).OnClick(func() { a.remove(filter, code) })
@@ -1176,6 +1199,7 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 		r.Element().Style(s.Hover(s.Background(colorSel))).OnClick(func() { a.tap(code) })
 		// The list marks a row as the press begins, clicked or not in the end.
 		r.Element().OnPress(func(down bool) {
+			a.touch()
 			if !down {
 				a.edit.selected.Set(a.edit.opened.Peek())
 			}
@@ -1206,10 +1230,14 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 				}, gain)
 			})
 		})
-	}).SelectionColor(colorSel).Select(a.edit.selected).OnActivate(a.tap).Reorder(func(rows []int, to int) {
-		a.move(filter, rows, to)
-		a.edit.selected.Set(a.edit.opened.Peek()) // the drag marked its row
-	}).Label(w.List).Style(s.Grow(1), s.MinHeight(0))
+	}).SelectionColor(colorSel).Select(a.edit.selected).OnActivate(a.tap)
+	if by == 0 {
+		list.Reorder(func(rows []int, to int) {
+			a.move(filter, rows, to)
+			a.edit.selected.Set(a.edit.opened.Peek()) // the drag marked its row
+		})
+	}
+	list.Label(w.List).Style(s.Grow(1), s.MinHeight(0)).OnHover(func(in bool) { a.sort.inside = in })
 }
 
 // filterOf is filter, or "all" once what it names is gone.
@@ -1222,7 +1250,7 @@ func filterOf(data store.Data, filter string) string {
 
 // listed is the codes under the filter chosen.
 func (a *app) listed() []string {
-	return shown(a.data.Data, filterOf(a.data.Data, a.edit.filter.Peek()))
+	return a.arrange(shown(a.data.Data, filterOf(a.data.Data, a.edit.filter.Peek())))
 }
 
 // detailCode is what the detail is of: the code opened if the filter lists
@@ -1239,6 +1267,7 @@ func (a *app) openCode(code string) {
 	a.edit.hover.Set(-1)
 	a.edit.opened.Set(code)
 	a.edit.selected.Set(code)
+	a.touch()
 }
 
 // closeDetail leaves the list alone on show.
@@ -1246,6 +1275,7 @@ func (a *app) closeDetail() {
 	a.edit.opened.Set("")
 	a.edit.selected.Set("")
 	a.edit.noList.Set(false)
+	a.touch()
 	a.wantCandles("", live)
 }
 
@@ -1293,6 +1323,7 @@ func (a *app) settle(at int) {
 func (a *app) pickFilter(f string, wide bool) {
 	e := &a.edit
 	e.filter.Set(f)
+	a.resort()
 	e.hover.Set(-1)
 	switch codes := a.listed(); {
 	case e.opened.Peek() == "":
@@ -1788,7 +1819,7 @@ func (a *app) detailPane(c *ui.Context, l look.Look, filter string, p panes, sid
 				ui.Spacer()
 				iconButton("previous", w.PrevCode, "‹", func() { a.around(-1) })
 				ui.Dynamic(func() {
-					codes := shown(a.saved.Get(), filter)
+					codes := a.arrange(shown(a.saved.Get(), filter))
 					ui.Text(strconv.Itoa(slices.Index(codes, e.opened.Get())+1)+" / "+strconv.Itoa(len(codes))).Style(muted, digits)
 				})
 				iconButton("next", w.NextCode, "›", func() { a.around(1) })

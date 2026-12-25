@@ -54,6 +54,7 @@ func (a *app) replace(kind string, edit func(*store.Data)) error {
 	// Before anything looks at the prices: see Forget.
 	a.quotes.Forget(added)
 	a.edit.filter.Set("all") // a group's filter is by its place
+	a.resort()
 	a.edit.note.Set(nil)
 	clear(a.abbrTried)
 	a.closeDetail()

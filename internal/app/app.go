@@ -83,6 +83,7 @@ type app struct {
 	taken   *ui.Signal[say] // a shortcut that could not be had
 
 	edit     editor
+	sort     sorting // of the main window's list
 	updating updating
 	upd      *ui.Signal[updateView]
 
@@ -132,7 +133,7 @@ type app struct {
 
 func newApp(quotes *quote.Store, data *store.Store) *app {
 	a := &app{
-		quotes: quotes, data: data, edit: newEditor(),
+		quotes: quotes, data: data, edit: newEditor(), sort: newSorting(),
 		saved:        ui.NewSignalFunc(data.Clone(), nil),
 		undo:         ui.NewSignal[*undone](nil),
 		prices:       ui.NewSignalFunc(map[string]quote.Quote{}, nil),
@@ -283,6 +284,7 @@ func (a *app) update() {
 	a.retitle()
 	prices := a.latest()
 	a.prices.Set(prices)
+	a.settled()
 	// The price polled anyway carries each series on, a point a minute.
 	series := maps.Clone(a.series.Peek())
 	for code, q := range prices {
@@ -478,10 +480,11 @@ func (a *app) open() {
 			Content:           ui.View(a.mainView),
 		})
 		a.window.OnClosed(func() {
-			a.window = nil
+			a.window, a.sort.inside = nil, false
 			a.closeDetail()
 		})
 		a.edit.period.Set(live)
+		a.resort() // the order stays over a closed window, taken anew
 	} else {
 		a.window.Restore()
 		a.window.Show()
@@ -501,6 +504,7 @@ func (a *app) reveal(code string) {
 	}
 	if !slices.Contains(shown(a.data.Data, filterOf(a.data.Data, a.edit.filter.Peek())), code) {
 		a.edit.filter.Set("all")
+		a.resort()
 	}
 	a.openCode(code)
 	a.wake()

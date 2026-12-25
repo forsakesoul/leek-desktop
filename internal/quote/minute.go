@@ -75,14 +75,24 @@ func (s *Store) Minute(code string) (Series, error) {
 	if !HasMinutes(code) {
 		return Series{}, ErrNoSeries
 	}
+	name := strings.TrimPrefix(tencentCode(code), "r_")
+	body, err := s.ifzq(minuteURL + name)
+	if err != nil {
+		return Series{}, err
+	}
+	return parseMinute(name, body)
+}
+
+// ifzq asks the host of both series and candles: refused for one, it is left
+// alone for both.
+func (s *Store) ifzq(url string) (string, error) {
 	s.mu.Lock()
 	blocked := s.now().Before(s.minutesBlocked)
 	s.mu.Unlock()
 	if blocked {
-		return Series{}, ErrHeld
+		return "", ErrHeld
 	}
-	name := strings.TrimPrefix(tencentCode(code), "r_")
-	body, err := s.get(minuteURL+name, tencentTimeout, "", encoding.Nop)
+	body, err := s.get(url, tencentTimeout, "", encoding.Nop)
 	var status statusError
 	refused := errors.As(err, &status) && (status == 501 || status == 403 || status == 429)
 	// A firewall's page may also say 200.
@@ -90,12 +100,9 @@ func (s *Store) Minute(code string) (Series, error) {
 		s.mu.Lock()
 		s.minutesBlocked = s.now().Add(blockedFor)
 		s.mu.Unlock()
-		return Series{}, ErrBlocked
+		return "", ErrBlocked
 	}
-	if err != nil {
-		return Series{}, err
-	}
-	return parseMinute(name, body)
+	return body, err
 }
 
 func parseMinute(name, body string) (Series, error) {

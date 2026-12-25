@@ -32,9 +32,13 @@ const (
 	hideKey     = "Ctrl+Alt+H"
 	lookKey     = "Ctrl+Alt+M"
 	showKey     = "Ctrl+Alt+P"
+	prevKey     = "Ctrl+Alt+,"
+	nextKey     = "Ctrl+Alt+."
 	ratesEvery  = time.Hour
 	// How long a title picked by hand shows though its market is closed.
-	titleFor   = 10 * time.Second
+	titleFor = 10 * time.Second
+	// How long a title says whose it is after a step to another.
+	nameFor    = 2 * time.Second
 	ratesRetry = 10 * time.Minute
 	ratesFile  = "rates.json"
 )
@@ -93,6 +97,7 @@ type app struct {
 	onMain func(func())
 	now    func() time.Time // the menu bar's clock
 	titled time.Time        // until when it shows a closed market
+	named  time.Time        // until when it begins with the name
 
 	// Set by the hide shortcut, with what to bring back.
 	hidden, restorePanel, restoreWindow, restoreFloat bool
@@ -193,7 +198,30 @@ func (a *app) title() string {
 	if now := a.now(); a.data.QuietClosed && !now.Before(a.titled) && quote.Closed(q.Code, now, q.Time) {
 		return "" // the icon alone
 	}
-	return a.look().Tray(q)
+	l := a.look()
+	if !a.now().Before(a.named) {
+		return l.Tray(q)
+	}
+	if q.Name == "" {
+		q.Name = q.Code
+	}
+	return l.Title(q, a.data.Aliases[q.Code]) + " " + l.Tray(q)
+}
+
+// step puts the code before or after the one in the menu bar there, going
+// around what the panels show.
+func (a *app) step(by int) {
+	codes := a.data.PanelCodes()
+	if a.hidden || len(codes) == 0 {
+		return
+	}
+	i := slices.Index(codes, a.data.MenuBar)
+	if i >= 0 {
+		i = (i + by + len(codes)) % len(codes)
+	}
+	a.named = a.now().Add(nameFor)
+	time.AfterFunc(nameFor, func() { a.onMain(a.retitle) })
+	a.pin(codes[max(0, i)])
 }
 
 // showTitle has the title show for a while though the market is closed, or
@@ -553,22 +581,35 @@ func (a *app) registerShortcuts() {
 	}
 	a.shortcuts = nil
 	a.taken.Set(nil)
+	// The keys chosen by hand, and those of the three there have long been.
+	chosen := []string{
+		keyOr(a.data.HideKey, hideKey), keyOr(a.data.LookKey, lookKey), keyOr(a.data.ShowKey, showKey),
+		a.data.PrevKey, a.data.NextKey,
+	}
 	for _, s := range []struct {
-		key string
-		fn  func()
+		key, fallback string
+		fn            func()
 	}{
 		// Of two set alike the first wins: a key chosen before there was a
 		// panel has to go on hiding.
-		{keyOr(a.data.HideKey, hideKey), a.toggleHidden},
-		{keyOr(a.data.LookKey, lookKey), func() { a.toggleLook(); a.wake() }},
-		{keyOr(a.data.ShowKey, showKey), a.summon},
+		{a.data.HideKey, hideKey, a.toggleHidden},
+		{a.data.LookKey, lookKey, func() { a.toggleLook(); a.wake() }},
+		{a.data.ShowKey, showKey, a.summon},
+		{a.data.PrevKey, prevKey, func() { a.step(-1) }},
+		{a.data.NextKey, nextKey, func() { a.step(1) }},
 	} {
-		if err := registerKey(s.key, s.fn); err != nil {
-			log.Print(err)
-			a.taken.Set(func(l look.Look) string { return l.Taken(s.key) })
+		// Of a default the user never asked for, nothing is said if the
+		// key is theirs for something else.
+		if s.key == "" && (s.fallback == prevKey || s.fallback == nextKey) && slices.Contains(chosen, s.fallback) {
 			continue
 		}
-		a.shortcuts = append(a.shortcuts, s.key)
+		key := keyOr(s.key, s.fallback)
+		if err := registerKey(key, s.fn); err != nil {
+			log.Print(err)
+			a.taken.Set(func(l look.Look) string { return l.Taken(key) })
+			continue
+		}
+		a.shortcuts = append(a.shortcuts, key)
 	}
 }
 
@@ -577,11 +618,19 @@ func (a *app) menu() *mygo.Menu {
 	item := func(label string, fn func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { fn() }}
 	}
+	keyed := func(label, key string, fn func()) *mygo.MenuItem {
+		m := item(label, fn)
+		m.Accelerator = key
+		return m
+	}
 	items := []*mygo.MenuItem{
 		item(w.Dashboard, a.open),
 		item(w.OpenPanel, a.summon),
-		item(w.ToggleLook, func() { a.toggleLook(); a.wake() }),
-		item(w.HideAll, a.toggleHidden),
+		keyed(w.ToggleLook, keyOr(a.data.LookKey, lookKey), func() { a.toggleLook(); a.wake() }),
+		keyed(w.HideAll, keyOr(a.data.HideKey, hideKey), a.toggleHidden),
+		mygo.Separator(),
+		keyed(w.PrevCode, keyOr(a.data.PrevKey, prevKey), func() { a.step(-1) }),
+		keyed(w.NextCode, keyOr(a.data.NextKey, nextKey), func() { a.step(1) }),
 		mygo.Separator(),
 	}
 	// Only with something to do about an update.

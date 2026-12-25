@@ -85,6 +85,7 @@ type editor struct {
 	updateNote       *ui.Signal[say] // why a restart did not happen
 	showKey          *ui.Signal[ui.KeyShortcut]
 	hideKey, lookKey *ui.Signal[ui.KeyShortcut]
+	prevKey, nextKey *ui.Signal[ui.KeyShortcut]
 }
 
 func newEditor() editor {
@@ -101,6 +102,7 @@ func newEditor() editor {
 		asking:      ui.NewSignal(false), naming: ui.NewSignal(false), name: ui.NewSignal(""),
 		settings: ui.NewSignal(false), appearance: ui.NewSignal(0), protect: ui.NewSignal(true),
 		hideKey: ui.NewSignal(ui.KeyShortcut{}), lookKey: ui.NewSignal(ui.KeyShortcut{}), showKey: ui.NewSignal(ui.KeyShortcut{}),
+		prevKey: ui.NewSignal(ui.KeyShortcut{}), nextKey: ui.NewSignal(ui.KeyShortcut{}),
 		mode: ui.NewSignal(0), tones: ui.NewSignal(0), choosing: ui.NewSignal(false), quiet: ui.NewSignal(false), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
 		loginNote: ui.NewSignalFunc(say(nil), nil), updateNote: ui.NewSignalFunc(say(nil), nil),
 	}
@@ -552,6 +554,10 @@ func (a *app) openSettings() {
 	e.hideKey.Set(hide)
 	e.lookKey.Set(toggle)
 	e.showKey.Set(show)
+	prev, _ := ui.ParseKeyShortcut(keyOr(a.data.PrevKey, prevKey))
+	next, _ := ui.ParseKeyShortcut(keyOr(a.data.NextKey, nextKey))
+	e.prevKey.Set(prev)
+	e.nextKey.Set(next)
 	e.mode.Set(max(0, slices.Index(modes, a.data.Mode)))
 	e.tones.Set(max(0, slices.Index(tones, a.data.Tones)))
 	e.pinned.Set(a.data.Pinned)
@@ -578,6 +584,16 @@ func (a *app) applySettings() {
 		d.ShowKey = e.showKey.Peek().Accelerator()
 		d.HideKey = e.hideKey.Peek().Accelerator()
 		d.LookKey = e.lookKey.Peek().Accelerator()
+		// A default left alone stays unset: only keys chosen by hand are
+		// told of when taken.
+		chosen := func(k *ui.Signal[ui.KeyShortcut], fallback string) string {
+			if v := k.Peek().Accelerator(); v != fallback {
+				return v
+			}
+			return ""
+		}
+		d.PrevKey = chosen(e.prevKey, prevKey)
+		d.NextKey = chosen(e.nextKey, nextKey)
 		return nil
 	})
 	a.applyLook()
@@ -599,7 +615,8 @@ func (a *app) unapplied() bool {
 	}
 	return e.appearance.Peek() == 1 != a.data.Plain || e.protect.Peek() == a.data.Unprotected ||
 		e.alerting.Peek() == a.data.Alerts.Off || key(e.showKey, a.data.ShowKey, showKey) ||
-		key(e.hideKey, a.data.HideKey, hideKey) || key(e.lookKey, a.data.LookKey, lookKey)
+		key(e.hideKey, a.data.HideKey, hideKey) || key(e.lookKey, a.data.LookKey, lookKey) ||
+		key(e.prevKey, a.data.PrevKey, prevKey) || key(e.nextKey, a.data.NextKey, nextKey)
 }
 
 // updateRows are the version, where an update stands, and the daily check.
@@ -738,6 +755,10 @@ func (a *app) settingsDialog(l look.Look) {
 				row(w.ShowKey, "", func() { ui.ShortcutRecorder(e.showKey).Label(w.ShowKey) })
 				row(w.HideKey, "", func() { ui.ShortcutRecorder(e.hideKey).Label(w.HideKey) })
 				row(w.LookKey, "", func() { ui.ShortcutRecorder(e.lookKey).Label(w.LookKey) })
+				row(w.StepKeys, "", func() {
+					ui.ShortcutRecorder(e.prevKey).Label(w.PrevCode)
+					ui.ShortcutRecorder(e.nextKey).Label(w.NextCode)
+				})
 				heading(w.General)
 				a.updateRows(l, row)
 				hide, _ := ui.ParseKeyShortcut(keyOr(a.saved.Peek().HideKey, hideKey))

@@ -59,6 +59,7 @@ type Words struct {
 	// Choosing what the panels show.
 	Choose, ShowAll, PanelNote, ShowInPanel, InPanel string
 	MenuBar, QuietClosed                             string
+	PrevCode, NextCode, StepKeys                     string
 	// Of a rise and a fall, plain only.
 	Tones     string
 	ToneNames [3]string
@@ -82,6 +83,7 @@ var plainWords = Words{
 	Themes: [4]string{"蓝灰", "石墨", "纸墨", "终端"},
 	Choose: "挑选", ShowAll: "全部显示", PanelNote: "浮窗也只显示这几只", ShowInPanel: "在浮窗里显示", InPanel: "浮窗里有",
 	MenuBar: "菜单栏", QuietClosed: "休市时只留图标",
+	PrevCode: "上一只", NextCode: "下一只", StepKeys: "菜单栏上一只 / 下一只",
 	Tones: "涨跌色", ToneNames: [3]string{"红涨绿跌", "绿涨红跌", "不上色"},
 }
 
@@ -103,6 +105,7 @@ var veiledWords = Words{
 	Themes: [4]string{"Slate", "Graphite", "Paper", "Console"},
 	Choose: "Choose", ShowAll: "Show all", PanelNote: "Also in the floating panel", ShowInPanel: "Show in panel", InPanel: "In panel",
 	MenuBar: "Menu bar", QuietClosed: "Icon only when idle",
+	PrevCode: "Previous service", NextCode: "Next service", StepKeys: "Previous / next service",
 }
 
 // Mac is whether this is macOS, which names some things differently.
@@ -115,6 +118,7 @@ func (l Look) Words() Words {
 	}
 	if !Mac {
 		w.Pin, w.Pinned = l.pick("放托盘", "Pin to tray"), l.pick("已在托盘", "Pinned")
+		w.StepKeys = l.pick("托盘上一只 / 下一只", w.StepKeys)
 		// Windows has no way to put a window on every desktop.
 		w.KeepOnTopNote = l.pick("盖在其他窗口上面", "Above other windows")
 	}

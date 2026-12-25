@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"leek-desktop/internal/look"
 	"leek-desktop/internal/quote"
 )
 
@@ -52,7 +53,7 @@ func TestAClickOutlastsARefresh(t *testing.T) {
 		"rename":    {false, "Rename", func(a *app) bool { return a.edit.naming.Peek() }},
 		"remove":    {false, "Remove", func(a *app) bool { return a.edit.asking.Peek() }},
 		"add rule":  {false, "Add alert rule", func(a *app) bool { return a.edit.ruling.Peek() }},
-		"pin":       {false, "Pin to menu bar", func(a *app) bool { return a.data.MenuBar == "sh600519" }},
+		"pin":       {false, (look.Look{Veiled: true}).Words().Pin, func(a *app) bool { return a.data.MenuBar == "sh600519" }},
 		"holding":   {true, "编辑持仓", func(a *app) bool { return a.edit.holding.Peek() }},
 		"list row":  {false, "edge/txkg", func(a *app) bool { return a.edit.selected.Peek() == "hk00700" }},
 		"side line": {false, "Settings", func(a *app) bool { return a.edit.settings.Peek() }},

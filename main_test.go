@@ -1611,3 +1611,89 @@ func TestNoRestartUnderAFileDialog(t *testing.T) {
 		t.Error("restarted")
 	}
 }
+
+// A slider in hand stays the same one, through a pause long enough to write,
+// and nothing under the settings is made again.
+func TestTheOpacitySliderDragsInOnePiece(t *testing.T) {
+	a := newTestApp(t)
+	due := make(chan func(), 64)
+	a.onMain = func(f func()) { due <- f }
+	pause := func() { // past the write, as a hand holding still
+		time.Sleep(saveAfter + 200*time.Millisecond)
+		for len(due) > 0 {
+			(<-due)()
+		}
+	}
+	onDisk := func() int { return store.Open(a.data.Dir()).Faded() }
+	tt := ui.NewTester(a.mainView, 980, 600)
+	a.openSettings()
+	tt.Advance(time.Second)
+	id := func(role ui.AccessRole, name string) int {
+		i, ok := tt.AccessByRole(role, name)
+		if !ok {
+			t.Fatalf("no %s", name)
+		}
+		return int(i.ID)
+	}
+	slider, _ := tt.AccessByRole(ui.RoleSlider, "Opacity")
+	done := id(ui.RoleButton, "Done")
+	r := slider.Bounds
+	at := func(f float32) ui.Point { return ui.Point{X: r.X + 10 + f*(r.W-20), Y: r.Y + r.H/2} }
+	move := func(f float32, want int) {
+		t.Helper()
+		tt.MoveTo(at(f))
+		tt.Frame()
+		if a.data.Faded() != want {
+			t.Errorf("at %v faded %d, want %d", f, a.data.Faded(), want)
+		}
+	}
+	tt.Press(at(1), 0)
+	move(.75, 15)
+	move(.5, 30)
+	if onDisk() != 20 {
+		t.Errorf("written while moving: %d", onDisk())
+	}
+	pause()
+	tt.Frame()
+	if onDisk() != 30 {
+		t.Errorf("not written at rest: %d", onDisk())
+	}
+	move(.25, 45)
+	move(.35, 39)
+	if onDisk() != 30 {
+		t.Errorf("written while moving again: %d", onDisk())
+	}
+	tt.Release(at(.35))
+	if id(ui.RoleSlider, "Opacity") != int(slider.ID) || id(ui.RoleButton, "Done") != done {
+		t.Error("the settings were made again")
+	}
+	pause()
+	if onDisk() != 39 || !tt.HasExactText("61%") {
+		t.Errorf("at the end %d", onDisk())
+	}
+	tt.Key(0, ui.KeyRight) // the press left the slider focused
+	tt.Frame()
+	if a.data.Faded() >= 39 {
+		t.Errorf("the arrows left it at %d", a.data.Faded())
+	}
+}
+
+// What is set at once leaves the settings scrolled where they were, and the
+// keyboard on what was pressed.
+func TestASettingTakenAtOnceKeepsThePlace(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.mainView, 980, 600)
+	a.openSettings()
+	tt.Advance(time.Second)
+	tt.Scroll(ui.Point{X: 490, Y: 300}, 0, 150)
+	tt.Advance(time.Second)
+	before, _ := tt.AccessByRole(ui.RoleButton, "Graphite")
+	if err := tt.Click("Graphite"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	after, _ := tt.AccessByRole(ui.RoleButton, "Graphite")
+	if a.data.Theme != "graphite" || after.Bounds != before.Bounds || !after.Focused {
+		t.Errorf("theme %q, was %+v, is %+v, focused %v", a.data.Theme, before.Bounds, after.Bounds, after.Focused)
+	}
+}

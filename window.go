@@ -115,6 +115,13 @@ func (a *app) save(edit func(*store.Data) error) bool {
 
 // write puts the data on disk and on show, leaving what was said standing.
 func (a *app) write() {
+	a.persist()
+	a.saved.Set(a.data.Clone())
+	a.update()
+}
+
+// persist is write for what no view shows.
+func (a *app) persist() {
 	// A failed write keeps the change in memory, to go out with the next.
 	err := a.data.Save()
 	a.unsaved = err != nil
@@ -126,8 +133,6 @@ func (a *app) write() {
 	default:
 		a.problem.Set(nil)
 	}
-	a.saved.Set(a.data.Clone())
-	a.update()
 }
 
 // flush writes what has yet to reach the disk, before the app goes away, and
@@ -654,8 +659,9 @@ func (a *app) settingsDialog(l look.Look) {
 		panel.Label(w.Settings).Style(s.Width(380), s.Gap(12))
 		ui.Text(w.Settings).Style(s.FontWeight(s.Semibold))
 		// The rest of the window's height, around the title and the buttons.
-		tall := max(320, ui.Current().Size().Peek().Height-170)
-		ui.ScrollView().Label(w.Settings).Style(s.MaxHeight(tall)).Children(func() {
+		size := ui.Current().Size()
+		tall := s.Dynamic(func() s.Attr { return s.MaxHeight(max(320, size.Get().Height-170)) })
+		ui.ScrollView().Label(w.Settings).Style(tall).Children(func() {
 			ui.Column().Style(s.Gap(10), s.Padding(0, 18, 0, 0)).Children(func() {
 				heading := func(text string) {
 					ui.Text(text).Style(muted, s.FontWeight(s.Medium), s.Padding(6, 0, 0))
@@ -687,7 +693,7 @@ func (a *app) settingsDialog(l look.Look) {
 				})
 				row(w.Opacity, w.OpacityNote, func() {
 					ui.Slider(e.opacity, 100-store.MaxFade, 100).Label(w.Opacity).Style(s.Width(110)).OnChange(func() {
-						e.opacity.Set(math.Round(e.opacity.Peek()/5) * 5)
+						e.opacity.Set(math.Round(e.opacity.Peek()))
 						a.setFade(100 - int(e.opacity.Peek()))
 					})
 					ui.Dynamic(func() {
@@ -1263,6 +1269,10 @@ func (a *app) mainView() {
 					})
 				}
 			})
+		})
+		// Apart from the window's body, which every write remakes: a dialog
+		// made anew loses its scrolling, the focus and a slider in hand.
+		ui.DynamicOn(func() look.Look { return a.viewLook(c) }, func(l look.Look) {
 			a.dialogs(l)
 			a.importDialog(l)
 		})

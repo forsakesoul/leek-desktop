@@ -264,8 +264,7 @@ func (a *app) hoverFloat(in bool) {
 // setFade shows a new opacity at once, and writes it once the slider rests.
 func (a *app) setFade(fade int) {
 	a.data.Fade = &fade
-	a.unsaved = true
-	a.saved.Set(a.data.Clone())
+	a.unsaved = true // no view shows it from saved, which would remake them
 	if a.float != nil {
 		a.hovers++ // a pending lift would undo it
 		a.float.SetOpacity(a.opacity())
@@ -276,7 +275,7 @@ func (a *app) setFade(fade int) {
 	time.AfterFunc(saveAfter, func() {
 		a.onMain(func() {
 			if seq == a.fades {
-				a.write()
+				a.persist()
 			}
 		})
 	})

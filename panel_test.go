@@ -1,0 +1,112 @@
+package main
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"leek-desktop/internal/look"
+	"leek-desktop/internal/store"
+)
+
+func inPanels(a *app) (*ui.Tester, *ui.Tester) {
+	panel := ui.NewTester(a.panelView, panelWidth, panelHeight)
+	float := ui.NewTester(a.floatView, floatWidth, float32(floatHeight(len(a.data.PanelCodes()))))
+	panel.Advance(time.Second)
+	float.Advance(time.Second)
+	return panel, float
+}
+
+func TestWhatIsChosenForThePanels(t *testing.T) {
+	name := func(code string, a *app) string { return look.Alias(code, a.data.Aliases[code]) }
+	a := newTestApp(t)
+	panel, float := inPanels(a)
+	all := len(a.data.Codes())
+	if !float.HasText(name("hf_CL", a)) || !panel.HasText("Choose") {
+		t.Fatalf("nothing chosen: %q", float.Texts())
+	}
+	if err := panel.Click("Choose"); err != nil {
+		t.Fatal(err, panel.Texts())
+	}
+	panel.Advance(time.Second)
+	// Ticking off all but two: a tick is not lost to a refresh.
+	for _, code := range a.data.Codes()[2:] {
+		clickAcross(t, a, panel, name(code, a))
+	}
+	want := []string{"sh600519", "sh000001"}
+	if got := a.data.PanelCodes(); !slices.Equal(got, want) {
+		t.Fatalf("chosen %q", got)
+	}
+	if !panel.HasText("2 of 8 shown") || !panel.HasText(name("hf_CL", a)) {
+		t.Errorf("choosing: %q", panel.Texts())
+	}
+	noneRevealing(t, "choosing", panel.Texts())
+	if err := panel.Click("Done"); err != nil {
+		t.Fatal(err)
+	}
+	panel, float = inPanels(a)
+	for i, tt := range []*ui.Tester{panel, float} {
+		if !tt.HasText(name("sh000001", a)) || tt.HasText(name("hf_CL", a)) {
+			t.Errorf("panel %d: %q", i, tt.Texts())
+		}
+	}
+	if !panel.HasText("2 / 8") || floatHeight(len(a.data.PanelCodes())) != floatHeight(2) {
+		t.Errorf("head: %q", panel.Texts())
+	}
+	// What is not shown still counts for alerts and sums.
+	if len(a.data.Codes()) != all {
+		t.Errorf("listed %d", len(a.data.Codes()))
+	}
+	// The last one stays; all ticked is none, so that new ones show.
+	a.pick("sh000001")
+	a.pick("sh600519")
+	if got := a.data.PanelCodes(); !slices.Equal(got, []string{"sh600519"}) {
+		t.Errorf("the last: %q", got)
+	}
+	for _, code := range a.data.Codes()[1:] {
+		a.pick(code)
+	}
+	if len(a.data.Panel) != 0 {
+		t.Errorf("all ticked: %q", a.data.Panel)
+	}
+	// Chosen ones removed from the list leave everything shown.
+	a.pick("hf_CL")
+	a.change(func(d *store.Data) error {
+		for _, code := range d.Codes() {
+			if code != "hf_CL" {
+				if err := removeFrom(d, "all", code); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if got := a.data.PanelCodes(); !slices.Equal(got, []string{"hf_CL"}) {
+		t.Errorf("after removing: %q", got)
+	}
+}
+
+func TestShowInPanelFromTheList(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.mainView, 980, 600)
+	tt.Advance(time.Second)
+	if _, ok := tt.Find("In panel"); ok {
+		t.Error("marked with all shown")
+	}
+	if err := tt.RightClick("edge/txkg"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Advance(time.Second)
+	if err := tt.ChooseMenuItem("Show in panel"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Advance(time.Second)
+	if slices.Contains(a.data.PanelCodes(), "hk00700") || len(a.data.Panel) != 7 {
+		t.Errorf("chosen %q", a.data.Panel)
+	}
+	if _, ok := tt.Find("In panel"); !ok {
+		t.Error("no mark")
+	}
+}

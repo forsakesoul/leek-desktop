@@ -81,7 +81,7 @@ func floatHeight(rows int) int {
 // the primary display.
 func (a *app) floatBounds() mygo.Rectangle {
 	areas := workAreas()
-	at := mygo.Rectangle{X: a.state.X, Y: a.state.Y, Width: floatWidth, Height: floatHeight(len(a.data.Codes()))}
+	at := mygo.Rectangle{X: a.state.X, Y: a.state.Y, Width: floatWidth, Height: floatHeight(len(a.data.PanelCodes()))}
 	if !a.state.Placed && len(areas) > 0 {
 		at.X, at.Y = areas[0].X+areas[0].Width-floatWidth-24, areas[0].Y+80
 	}
@@ -144,7 +144,7 @@ func (a *app) closeFloat() {
 // fitFloat follows the number of rows. It leaves the panel where it is, which
 // may be in the middle of a drag.
 func (a *app) fitFloat() {
-	h := floatHeight(len(a.data.Codes()))
+	h := floatHeight(len(a.data.PanelCodes()))
 	if a.float == nil || h == a.floatTall {
 		return
 	}
@@ -317,7 +317,7 @@ func (a *app) floatView() {
 			data := a.saved.Get()
 			l := look.Look{Veiled: !data.Plain}
 			w := l.Words()
-			codes := data.Codes()
+			codes := data.PanelCodes()
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Dynamic(func() {
 					prices := a.prices.Get()

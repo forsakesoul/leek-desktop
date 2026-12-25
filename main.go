@@ -383,7 +383,10 @@ func (a *app) togglePanel() {
 		Content:   ui.View(a.panelView),
 	})
 	a.panel.SetContentProtection(!a.data.Unprotected)
-	a.panel.OnClosed(func() { a.panel = nil })
+	a.panel.OnClosed(func() {
+		a.panel = nil
+		a.edit.choosing.Set(false)
+	})
 	a.fetchSeries()
 }
 

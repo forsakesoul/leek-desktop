@@ -74,6 +74,7 @@ type editor struct {
 	appearance       *ui.Signal[int]
 	mode             *ui.Signal[int]
 	tones            *ui.Signal[int]
+	choosing         *ui.Signal[bool] // the small panel is being chosen for
 	protect          *ui.Signal[bool]
 	pinned           *ui.Signal[bool]
 	opacity          *ui.Signal[float64] // in percent
@@ -99,7 +100,7 @@ func newEditor() editor {
 		asking:      ui.NewSignal(false), naming: ui.NewSignal(false), name: ui.NewSignal(""),
 		settings: ui.NewSignal(false), appearance: ui.NewSignal(0), protect: ui.NewSignal(true),
 		hideKey: ui.NewSignal(ui.KeyShortcut{}), lookKey: ui.NewSignal(ui.KeyShortcut{}), showKey: ui.NewSignal(ui.KeyShortcut{}),
-		mode: ui.NewSignal(0), tones: ui.NewSignal(0), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
+		mode: ui.NewSignal(0), tones: ui.NewSignal(0), choosing: ui.NewSignal(false), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
 		loginNote: ui.NewSignalFunc(say(nil), nil), updateNote: ui.NewSignalFunc(say(nil), nil),
 	}
 }
@@ -1014,15 +1015,20 @@ type item struct {
 	Gain   string // of today, for a holding
 	Tone   look.Tone
 	Owned  bool // anything is, which gives every row the column
+	Shown  bool // in the panels
+	Marked bool // not all of them are, so say which
 }
 
 func (a *app) items(l look.Look, filter string, narrow bool) func() []item {
 	return func() []item {
 		data, prices, series := a.saved.Get(), a.prices.Get(), a.series.Get()
 		sum := a.summary()
+		picked := data.PanelCodes()
+		some := len(picked) < len(data.Codes())
 		var out []item
 		for _, c := range shown(data, filter) {
-			it := item{Code: c, Row: l.Row(quoteOf(prices, c), data.Aliases[c]), Pinned: c == data.MenuBar, Owned: !l.Veiled && len(data.Holdings) > 0, Narrow: narrow}
+			in := slices.Contains(picked, c)
+			it := item{Code: c, Row: l.Row(quoteOf(prices, c), data.Aliases[c]), Pinned: c == data.MenuBar, Owned: !l.Veiled && len(data.Holdings) > 0, Narrow: narrow, Shown: in, Marked: in && some}
 			if p := series[c].Prices; len(p) > 0 {
 				it.Points, it.Last = len(p), p[len(p)-1]
 			}
@@ -1078,6 +1084,8 @@ func (a *app) list(l look.Look, filter string, narrow bool) {
 		r.Element().ContextMenu(func(m *ui.Menu) {
 			i := slices.Index(shown(a.data.Data, filter), it.Code)
 			m.Item(w.Pin).Disabled(it.Pinned).OnClick(func() { a.pin(it.Code) })
+			m.Item(w.ShowInPanel).Checked(it.Shown).OnClick(func() { a.pick(it.Code) })
+			m.Separator()
 			m.Item(w.MoveUp).Disabled(i <= 0).OnClick(func() { a.move(filter, []int{i}, i-1) })
 			m.Item(w.MoveDown).Disabled(i < 0 || i+1 >= len(shown(a.data.Data, filter))).OnClick(func() { a.move(filter, []int{i}, i+2) })
 			m.Item(w.Rename).OnClick(func() { a.rename(it.Code) })
@@ -1094,7 +1102,12 @@ func (a *app) list(l look.Look, filter string, narrow bool) {
 		}
 		ui.Column().Style(s.Padding(7, 0)).Children(func() {
 			a.columns(func() {
-				ui.Text(it.Row.Name).Style(oneRow, s.FontWeight(s.Medium))
+				ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
+					ui.Text(it.Row.Name).Style(oneRow, s.FontWeight(s.Medium))
+					if it.Marked {
+						windowMark(w.InPanel)
+					}
+				})
 				ui.Text(it.Row.Sub).Style(oneRow, muted)
 			}, trend, func() {
 				ui.Text(it.Row.Price).Style(digits, s.NoWrap(true))
@@ -1366,5 +1379,12 @@ func (a *app) mainView() {
 		if a.window != nil {
 			a.window.Close()
 		}
+	})
+}
+
+// windowMark is the little window beside what the panels show.
+func windowMark(label string) {
+	ui.Box().Label(label).Style(s.Width(11), s.Height(9), s.Shrink(0), s.Radius(2), s.BorderWidth(1.2), s.BorderColor(s.Palette.TextMuted)).Draw(func(p *ui.Painter, r ui.Rect) {
+		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 3}, p.Theme().TextMuted, 0)
 	})
 }

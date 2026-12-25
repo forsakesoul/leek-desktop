@@ -56,6 +56,8 @@ type Words struct {
 	Floating, KeepOnTop, KeepOnTopNote, Unpin                  string
 	Opacity, OpacityNote, Shortcuts, ShowKey, General, AtLogin string
 	Themes                                                     [4]string // in the order offered
+	// Choosing what the panels show.
+	Choose, ShowAll, PanelNote, ShowInPanel, InPanel string
 	// Of a rise and a fall, plain only.
 	Tones     string
 	ToneNames [3]string
@@ -77,7 +79,8 @@ var plainWords = Words{
 	Floating: "浮窗", KeepOnTop: "固定在最前面", KeepOnTopNote: "切换桌面和全屏时也在", Unpin: "取消固定",
 	Opacity: "不透明度", OpacityNote: "鼠标停上去会恢复清晰", Shortcuts: "快捷键", ShowKey: "显示 / 收起浮窗", General: "通用", AtLogin: "开机自动启动",
 	Themes: [4]string{"蓝灰", "石墨", "纸墨", "终端"},
-	Tones:  "涨跌色", ToneNames: [3]string{"红涨绿跌", "绿涨红跌", "不上色"},
+	Choose: "挑选", ShowAll: "全部显示", PanelNote: "浮窗也只显示这几只", ShowInPanel: "在浮窗里显示", InPanel: "浮窗里有",
+	Tones: "涨跌色", ToneNames: [3]string{"红涨绿跌", "绿涨红跌", "不上色"},
 }
 
 var veiledWords = Words{
@@ -96,6 +99,7 @@ var veiledWords = Words{
 	Floating: "Floating panel", KeepOnTop: "Keep on top", KeepOnTopNote: "Also over full-screen apps", Unpin: "Unpin",
 	Opacity: "Opacity", OpacityNote: "Solid under the pointer", Shortcuts: "Shortcuts", ShowKey: "Show or hide panel", General: "General", AtLogin: "Open at login",
 	Themes: [4]string{"Slate", "Graphite", "Paper", "Console"},
+	Choose: "Choose", ShowAll: "Show all", PanelNote: "Also in the floating panel", ShowInPanel: "Show in panel", InPanel: "In panel",
 }
 
 // Mac is whether this is macOS, which names some things differently.
@@ -424,6 +428,12 @@ func (l Look) Baseline(v float64, decimals int) string {
 
 func (l Look) Count(n int) string {
 	return strconv.Itoa(n) + l.pick(" 项", " services")
+}
+
+// Picked counts what the panels show while it is being chosen.
+func (l Look) Picked(n, of int) string {
+	a, b := strconv.Itoa(n), strconv.Itoa(of)
+	return l.pick("已选 "+a+" / "+b, a+" of "+b+" shown")
 }
 
 func (l Look) AskRemove(name string) string {

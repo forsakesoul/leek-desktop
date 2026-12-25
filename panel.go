@@ -39,6 +39,11 @@ func (a *app) panelView() {
 					})
 				})
 			}
+			// Veiled the trend gives the name room for the longest word.
+			trend := float32(62)
+			if l.Veiled {
+				trend = 46
+			}
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Dynamic(func() {
 					prices, series := a.prices.Get(), a.series.Get()
@@ -50,7 +55,7 @@ func (a *app) panelView() {
 								ui.Text(r.Name).Style(oneRow, s.FontWeight(s.Medium))
 								ui.Text(r.Sub).Style(oneRow, muted)
 							})
-							spark(series[code], r.Line, 62)
+							spark(series[code], r.Line, trend)
 							ui.Text(r.Price).Style(digits, s.Width(84), s.TextAlign(s.End), s.NoWrap(true))
 							ui.Text(r.Change).Style(digits, s.Width(58), s.TextAlign(s.End), s.TextColor(toned(r.Tone)))
 						})

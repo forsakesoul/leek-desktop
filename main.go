@@ -320,28 +320,49 @@ func (a *app) restore() {
 	a.backfill()
 }
 
-// backfill looks up, one at a time, the abbreviations of the stocks that
-// have none. A lookup that fails is tried again the next time the app runs.
+// backfill gives a name to what has none: a word at once, or for A shares and
+// Hong Kong the abbreviation, looked up one at a time. A lookup that fails is
+// tried again the next time the app runs.
 func (a *app) backfill() {
-	for _, code := range a.data.Stocks {
-		m := look.Market(code)
-		if m != "a" && m != "hk" || a.data.Aliases[code] != "" || a.abbrTried[code] {
+	named := false
+	var ask string
+	for _, code := range a.data.Codes() {
+		if a.data.Aliases[code] != "" {
 			continue
 		}
-		a.abbrTried[code] = true
-		go func() {
-			abbr, err := a.quotes.Abbr(code)
-			a.onMain(func() {
-				if err == nil && abbr != "" && a.data.Aliases[code] == "" {
-					if a.data.SetAlias(code, abbr) == nil {
-						a.write()
-					}
-				}
-				a.backfill()
-			})
-		}()
+		if m := look.Market(code); m != "a" && m != "hk" {
+			autoName(&a.data.Data, code, "")
+			named = true
+		} else if ask == "" && !a.abbrTried[code] {
+			ask = code
+		}
+	}
+	if named {
+		a.write()
+	}
+	if ask == "" {
 		return
 	}
+	a.abbrTried[ask] = true
+	go func() {
+		abbr, err := a.quotes.Abbr(ask)
+		a.onMain(func() {
+			if err == nil && a.data.Aliases[ask] == "" {
+				autoName(&a.data.Data, ask, abbr)
+				a.write()
+			}
+			a.backfill()
+		})
+	}()
+}
+
+// autoName stores the abbreviation as the name of code, or picks a word if
+// there is none that will do.
+func autoName(d *store.Data, code, abbr string) {
+	if abbr != "" && d.SetAlias(code, look.Unique(code, abbr, d.Aliases)) == nil {
+		return
+	}
+	_ = d.SetAlias(code, look.PickAlias(code, d.Aliases)) // a word is always in form
 }
 
 // togglePanel opens or closes the small panel under the icon.

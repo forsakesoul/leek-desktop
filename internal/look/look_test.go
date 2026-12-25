@@ -10,8 +10,8 @@ import (
 
 func TestAliasesAndWords(t *testing.T) {
 	for _, c := range [][3]string{
-		{"sh600519", "gzmt", "core/gzmt"}, {"sz000001", "", "core/000001"}, {"hk00700", "TXKG", "edge/txkg"},
-		{"usr_aapl", "", "us/aapl"}, {"nf_IF0", "", "queue/if0"}, {"110022", "", "batch/110022"},
+		{"sh600519", "gzmt", "core/gzmt"}, {"sz000001", "payh", "core/payh"}, {"hk00700", "TXKG", "edge/txkg"},
+		{"usr_aapl", "Fruit", "us/fruit"}, {"nf_IF0", "if300", "queue/if300"}, {"110022", "110022", "batch/110022"},
 	} {
 		if got := Alias(c[0], c[1]); got != c[2] {
 			t.Errorf("%s: %q", c[0], got)

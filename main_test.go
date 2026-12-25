@@ -534,7 +534,7 @@ func TestFirstRunExplainsItself(t *testing.T) {
 	key, _ := ui.ParseKeyShortcut(lookKey) // ⌃⌥M, or Ctrl+Alt+M
 	hint := "按 " + key.String() + " 伪装成服务监控，再按一次切回"
 	tt := ui.NewTester(a.mainView, 980, 600)
-	if !tt.HasText(hint) || !tt.HasText("伪装时叫 core/600519") {
+	if !tt.HasText(hint) || !tt.HasText("伪装时叫 core/proxy") {
 		t.Fatalf("first run: %q", tt.Texts())
 	}
 	a.openSettings()
@@ -737,7 +737,7 @@ func TestEditing(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.HoldModifiers(0)
 	tt.Advance(time.Second)
-	if !tt.HasText("Remove core/000001?") {
+	if !tt.HasText("Remove core/cache?") {
 		t.Errorf("the question reads %q", tt.Texts())
 	}
 	click("Cancel")
@@ -794,7 +794,7 @@ func TestReorderingAFilteredView(t *testing.T) {
 	// The same by dragging.
 	a.edit.filter.Set("a")
 	tt := ui.NewTester(a.mainView, 980, 600)
-	upper, ok2 := tt.Find("core/000001")
+	upper, ok2 := tt.Find("core/search")
 	lower, ok3 := tt.Find("core/gzmt")
 	if !ok2 || !ok3 {
 		t.Fatalf("rows: %q", tt.Texts())
@@ -945,7 +945,7 @@ func TestAbbreviationsAreLookedUp(t *testing.T) {
 	for range 2 { // sh000001 and sz000001 lack one
 		(<-posted)()
 	}
-	if a.data.Aliases["sh000001"] != "szzs" || a.data.Aliases["sz000001"] != "" || a.data.Aliases["sh600519"] != "gzmt" {
+	if a.data.Aliases["sh000001"] != "szzs" || a.data.Aliases["sz000001"] != "search" || a.data.Aliases["sh600519"] != "gzmt" {
 		t.Errorf("aliases %v", a.data.Aliases)
 	}
 	if store.Open(t.TempDir()).Aliases != nil {
@@ -954,22 +954,10 @@ func TestAbbreviationsAreLookedUp(t *testing.T) {
 }
 
 func TestHidingBringsBackWhatWasOpen(t *testing.T) {
-	a := newTestApp(t)
-	a.onMain = mygo.RunOnMain
-	on := func(f func()) {
-		done := make(chan struct{})
-		mygo.RunOnMain(func() { f(); close(done) })
-		<-done
-	}
+	a, on, _ := running(t, func() *app { return newTestApp(t) })
 	on(func() {
-		a.ready()
 		a.open()
 		a.togglePanel()
-	})
-	defer on(func() {
-		a.timer.Stop()
-		mygo.GlobalShortcut.UnregisterAll()
-		a.tray.Destroy()
 	})
 	if !mygo.GlobalShortcut.IsRegistered(hideKey) || !mygo.GlobalShortcut.IsRegistered(lookKey) {
 		t.Fatal("shortcuts not registered")
@@ -1063,33 +1051,49 @@ func TestPlacingKeepsThePanelOnADisplay(t *testing.T) {
 	}
 }
 
-// running starts an app on the fake desktop, and returns how to run on its
-// main thread.
-func running(t *testing.T, a *app) func(func()) {
-	a.onMain = mygo.RunOnMain
-	on := func(f func()) {
-		done := make(chan struct{})
-		mygo.RunOnMain(func() { f(); close(done) })
-		<-done
-	}
-	on(a.ready)
-	t.Cleanup(func() {
+// running builds an app and starts it on the fake desktop, all on the main
+// thread, where what other apps left to be done runs too. on runs there; stop
+// ends the app, as the end of the test does, after which nothing it asked for
+// or set a timer for touches it.
+func running(t *testing.T, build func() *app) (a *app, on func(func()), stop func()) {
+	on = mygo.RunOnMain
+	stopped := false // of the main thread
+	on(func() {
+		a = build()
+		a.onMain = func(f func()) {
+			mygo.RunOnMain(func() {
+				if !stopped {
+					f()
+				}
+			})
+		}
+		a.ready()
+	})
+	stop = func() {
 		on(func() {
+			if stopped {
+				return
+			}
+			stopped = true
 			a.closeFloat()
 			if a.panel != nil {
 				a.panel.Close()
+			}
+			if a.window != nil {
+				a.window.Close()
 			}
 			a.timer.Stop()
 			mygo.GlobalShortcut.UnregisterAll()
 			a.tray.Destroy()
 		})
-	})
-	return on
+		on(func() {}) // behind what closing them queued
+	}
+	t.Cleanup(stop)
+	return a, on, stop
 }
 
 func TestCallingUpAndHiding(t *testing.T) {
-	a := newTestApp(t)
-	on := running(t, a)
+	a, on, _ := running(t, func() *app { return newTestApp(t) })
 	check := func(step string, panel, float, window, hidden bool) {
 		t.Helper()
 		on(func() {
@@ -1143,16 +1147,10 @@ func TestWhatARestartBringsBack(t *testing.T) {
 		"called up": {func(a *app) { a.toggleHidden(); a.summon() }, true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a := newTestApp(t)
-			on := running(t, a)
-			on(func() { a.setPinned(true, false); c.leave(a); a.keepFloat(); a.closeFloat() })
-			var again *app
-			on(func() {
-				a.tray.Destroy()
-				mygo.GlobalShortcut.UnregisterAll()
-				again = newApp(a.quotes, store.Open(a.data.Dir()))
-			})
-			after := running(t, again)
+			a, on, stop := running(t, func() *app { return newTestApp(t) })
+			on(func() { a.setPinned(true, false); c.leave(a); a.keepFloat() })
+			stop()
+			again, after, _ := running(t, func() *app { return newApp(a.quotes, store.Open(a.data.Dir())) })
 			after(func() {
 				if (again.float != nil) != c.float || again.hidden != c.hidden {
 					t.Errorf("float %v, hidden %v", again.float != nil, again.hidden)

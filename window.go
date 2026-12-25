@@ -227,7 +227,11 @@ func (a *app) askName(value string, hint func(look.Words) string, named func(str
 func (a *app) rename(code string) {
 	current := a.data.Aliases[code]
 	a.askName(current, func(w look.Words) string { return w.Alias }, func(alias string) {
-		a.save(func(d *store.Data) error { return d.SetAlias(code, alias) })
+		// Saving nothing brings back the automatic name.
+		if a.save(func(d *store.Data) error { return d.SetAlias(code, alias) }) && a.data.Aliases[code] == "" {
+			delete(a.abbrTried, code)
+			a.backfill()
+		}
 	})
 }
 
@@ -492,9 +496,9 @@ func (a *app) add(m quote.Match) {
 		if err := d.AddStock(m.Code); err != nil {
 			return err
 		}
-		if m.Abbr != "" && d.Aliases[m.Code] == "" && look.Market(m.Code) != "us" {
+		if market := look.Market(m.Code); m.Abbr != "" && d.Aliases[m.Code] == "" && (market == "a" || market == "hk") {
 			// A name the search gave badly only loses the abbreviation.
-			_ = d.SetAlias(m.Code, m.Abbr)
+			_ = d.SetAlias(m.Code, look.Unique(m.Code, m.Abbr, d.Aliases))
 		}
 		return nil
 	})

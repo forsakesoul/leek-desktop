@@ -6,6 +6,7 @@ package look
 
 import (
 	"errors"
+	"hash/fnv"
 	"math"
 	"runtime"
 	"strconv"
@@ -161,23 +162,94 @@ func prefix(market string) string {
 	return "batch/"
 }
 
-// Alias is what code is called while veiled. stored is the abbreviation the
-// data file holds for it, which may be empty.
+// The words that stand in for codes, none over 6 letters: the name column of
+// the small panel holds no more. Their number and order are fixed for good: a
+// name is found from a hash of the code into these lists, so a change would
+// rename what is waiting for its name to be written.
+var (
+	services = strings.Fields("auth cache config search login upload mailer notify router health feeds flags " +
+		"locale media avatar audit tokens proxy events render assets webapp stream worker")
+	jobs = strings.Fields("backup rotate export import purge dedupe mirror sync geoip vacuum warmup retry " +
+		"digest clean thumbs expire")
+)
+
+// words are those for code, and where among them it starts.
+func words(code string) ([]string, int) {
+	list := services
+	if Market(code) == "" {
+		list = jobs
+	}
+	h := fnv.New32a()
+	h.Write([]byte(code))
+	return list, int(h.Sum32() % uint32(len(list)))
+}
+
+// taken is the names that others under the prefix of code have, listed still
+// or not.
+func taken(code string, aliases map[string]string) map[string]bool {
+	out := map[string]bool{}
+	for other, name := range aliases {
+		if other != code && prefix(Market(other)) == prefix(Market(code)) {
+			out[strings.ToLower(name)] = true
+		}
+	}
+	return out
+}
+
+// PickAlias is the word to store for a code that has no abbreviation.
+func PickAlias(code string, aliases map[string]string) string {
+	used := taken(code, aliases)
+	list, start := words(code)
+	for n := 1; ; n++ {
+		for k := range list {
+			name := list[(start+k)%len(list)]
+			if n > 1 {
+				name += "-" + strconv.Itoa(n)
+			}
+			if !used[name] {
+				return name
+			}
+		}
+	}
+}
+
+// Unique is abbr, numbered if another code under the same prefix has it.
+func Unique(code, abbr string, aliases map[string]string) string {
+	used := taken(code, aliases)
+	name := strings.ToLower(abbr)
+	for n := 2; used[name]; n++ {
+		name = strings.ToLower(abbr) + "-" + strconv.Itoa(n)
+	}
+	return name
+}
+
+// Alias is what code is called while veiled. stored is the name the data file
+// holds for it; until there is one, the word the code starts at.
 func Alias(code, stored string) string {
-	market := Market(code)
-	rest := code
-	switch market {
+	if stored == "" {
+		list, start := words(code)
+		stored = list[start]
+	}
+	return prefix(Market(code)) + strings.ToLower(stored)
+}
+
+// found is the name of a search result, which has to tell which code was
+// typed: the abbreviation, or else the code.
+func found(code, abbr string) string {
+	if abbr != "" {
+		return Alias(code, abbr)
+	}
+	switch Market(code) {
 	case "a", "hk":
-		rest = code[2:]
+		abbr = code[2:]
 	case "us":
-		rest = code[4:]
+		abbr = code[4:]
 	case "futures":
-		rest = code[3:]
+		abbr = code[3:]
+	default:
+		abbr = code
 	}
-	if stored != "" {
-		rest = stored
-	}
-	return prefix(market) + strings.ToLower(rest)
+	return Alias(code, abbr)
 }
 
 // Title is the name of a quote: its own, or its alias.
@@ -353,7 +425,7 @@ func (l Look) AddTo(group string) string {
 // Found is a search result as listed: veiled, no name and no real code.
 func (l Look) Found(m quote.Match) string {
 	if l.Veiled {
-		return Alias(m.Code, m.Abbr)
+		return found(m.Code, m.Abbr)
 	}
 	return m.Name + "  " + m.Code
 }

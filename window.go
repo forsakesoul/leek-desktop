@@ -1307,7 +1307,7 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 			return
 		}
 		period := live
-		if quote.HasCandles(code) {
+		if quote.HasCandles(code) && !data.NoChart {
 			period = a.edit.period.Get()
 		}
 		a.wantCandles(code, period)
@@ -1336,24 +1336,35 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 			ui.Text(r.Price).Style(s.FontSize(26), s.FontWeight(s.Semibold), s.Margin(8, 0, 0), digits)
 			ui.Text(r.Delta).Style(digits, s.TextColor(toned(r.Tone)))
 		})
-		// Under the price and to the right, where it stays as the detail widens.
-		if quote.HasCandles(code) {
-			ui.Row().Style(s.Justify(s.End), s.Margin(6, 0, 0), s.Shrink(0)).Children(func() {
-				ui.Segmented(a.edit.period, l.Periods()...).Label(l.Period())
-			})
-		}
-		ui.Column().Style(s.Margin(12, 0), s.Gap(4)).Children(func() {
-			quoted(func(q quote.Quote, r look.Row) {
-				if period != live {
-					a.drawn.Get()
-					a.candleChart(l, code, q, period, width)
-				} else if series := a.series.Get()[code]; len(series.Prices) > 1 {
-					bigChart(l, series, q.Decimals, r.Line, a.edit.hover)
-				} else {
-					ui.Text(w.NoSeries).Style(muted)
+		if quote.HasMinutes(code) || quote.HasCandles(code) {
+			ui.Row().Style(s.Align(s.Center), s.Margin(6, 0, 0), s.Shrink(0)).Children(func() {
+				sign := "⌄ "
+				if data.NoChart {
+					sign = "› "
+				}
+				iconButton("chart", w.ChartRow, sign+w.ChartRow, func() {
+					a.save(func(d *store.Data) error { d.NoChart = !d.NoChart; return nil })
+				})
+				ui.Spacer()
+				if quote.HasCandles(code) && !data.NoChart {
+					ui.Segmented(a.edit.period, l.Periods()...).Label(l.Period())
 				}
 			})
-		})
+		}
+		if !data.NoChart {
+			ui.Column().Style(s.Margin(12, 0), s.Gap(4)).Children(func() {
+				quoted(func(q quote.Quote, r look.Row) {
+					if period != live {
+						a.drawn.Get()
+						a.candleChart(l, code, q, period, width)
+					} else if series := a.series.Get()[code]; len(series.Prices) > 1 {
+						bigChart(l, series, q.Decimals, r.Line, a.edit.hover)
+					} else {
+						ui.Text(w.NoSeries).Style(muted)
+					}
+				})
+			})
+		}
 		figures := func() {
 			divider()
 			ui.Column().Style(s.Padding(10, 0), s.Gap(6)).Children(func() {
@@ -1520,7 +1531,7 @@ func (a *app) mainView() {
 		switch {
 		case !p.list:
 			return width - sideWidth
-		case e.period.Get() != live && quote.HasCandles(detailCode(data, filterOf(data, e.filter.Get()), e.opened.Get())):
+		case e.period.Get() != live && !data.NoChart && quote.HasCandles(detailCode(data, filterOf(data, e.filter.Get()), e.opened.Get())):
 			return chartWidth(width)
 		}
 		return detailWidth

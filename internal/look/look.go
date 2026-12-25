@@ -61,7 +61,7 @@ type Words struct {
 	MenuBar, QuietClosed                             string
 	PrevCode, NextCode, StepKeys                     string
 	ExportLogs                                       string
-	Back, HideList, ShowList                         string
+	Back, HideList, ShowList, ChartRow               string
 	// Of a rise and a fall, plain only.
 	Tones     string
 	ToneNames [3]string
@@ -87,7 +87,7 @@ var plainWords = Words{
 	MenuBar: "菜单栏", QuietClosed: "休市时只留图标",
 	PrevCode: "上一只", NextCode: "下一只", StepKeys: "菜单栏上一只 / 下一只",
 	ExportLogs: "导出日志",
-	Back:       "返回", HideList: "收起列表", ShowList: "展开列表",
+	Back:       "返回", HideList: "收起列表", ShowList: "展开列表", ChartRow: "走势图",
 	Tones: "涨跌色", ToneNames: [3]string{"红涨绿跌", "绿涨红跌", "不上色"},
 }
 
@@ -111,7 +111,7 @@ var veiledWords = Words{
 	MenuBar: "Menu bar", QuietClosed: "Icon only when idle",
 	PrevCode: "Previous service", NextCode: "Next service", StepKeys: "Previous / next service",
 	ExportLogs: "Export logs",
-	Back:       "Back", HideList: "Hide list", ShowList: "Show list",
+	Back:       "Back", HideList: "Hide list", ShowList: "Show list", ChartRow: "Chart",
 }
 
 // Mac is whether this is macOS, which names some things differently.

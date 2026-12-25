@@ -299,3 +299,40 @@ func TestClosingTheWindowClosesTheDetail(t *testing.T) {
 		}
 	})
 }
+
+func TestTheChartIsPutAway(t *testing.T) {
+	a, f, wait := charting(t)
+	tt := ui.NewTester(a.mainView, wideW, 700)
+	press(t, tt, "Daily")
+	wait()
+	asked := len(f.asked)
+	beside := func() bool { tt.Advance(time.Second); return !tt.HasText("Trend") }
+	if !beside() {
+		t.Fatal("no chart beside the list")
+	}
+	// Put away through a refresh: the detail narrows and no period is left.
+	a.onMain = func(func()) {}
+	clickAcross(t, a, tt, "Chart")
+	if _, ok := tt.Find("Daily"); ok || beside() || a.kline.period != live {
+		t.Errorf("put away: %q", tt.Texts())
+	}
+	if !store.Open(a.data.Dir()).NoChart {
+		t.Error("not kept")
+	}
+	a.openCode("hk00700")
+	tt.Advance(time.Second)
+	a.fetchCandles()
+	if len(f.asked) != asked {
+		t.Errorf("asked with no chart: %q", f.asked[asked:])
+	}
+	press(t, tt, "Chart")
+	if !beside() || a.edit.period.Peek() != daily || a.kline.code != "hk00700" || a.kline.period != daily {
+		t.Errorf("brought back: %d, wants %q %d", a.edit.period.Peek(), a.kline.code, a.kline.period)
+	}
+	// Nothing to put away where there is no chart.
+	a.openCode("110022")
+	tt.Advance(time.Second)
+	if _, ok := tt.Find("Chart"); ok {
+		t.Errorf("a fund: %q", tt.Texts())
+	}
+}

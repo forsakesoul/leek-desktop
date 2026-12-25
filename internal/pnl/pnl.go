@@ -56,6 +56,9 @@ func zone(name string) *time.Location {
 func Compute(holdings map[string]store.Holding, quotes map[string]quote.Quote, rates quote.Rates, now time.Time) Summary {
 	sum := Summary{Items: map[string]Item{}}
 	for _, code := range slices.Sorted(maps.Keys(holdings)) {
+		if quote.IsCoin(code) {
+			continue // shown for its price alone, whatever the file holds
+		}
 		h, q := holdings[code], quotes[code]
 		var it Item
 		if isFund(code) {

@@ -32,6 +32,7 @@ func TestWhatNamesIsTakenOut(t *testing.T) {
 		`Get "https://qt.gtimg.cn/q=r_hkHSI,usAAPL.OQ,sz000001": EOF`,
 		`Get "https://smartbox.gtimg.cn/s3/?t=all&q=%E8%8C%85%E5%8F%B0": timeout`,
 		`candles: usr_brk.b 161725 bj920047: HTTP 403`,
+		`minute: cc_doge btc_btcdogeusdt: EOF`,
 		"open " + filepath.Join(home, "Library", "data.json") + ": permission denied",
 		`panic at /Users/someone/go/src/x.go and C:\\Users\\other\\x and C:/Users/third/y`,
 	} {
@@ -40,7 +41,7 @@ func TestWhatNamesIsTakenOut(t *testing.T) {
 		}
 	}
 	got := read(t, filepath.Join(dir, name))
-	for _, secret := range []string{"600519", "00700", "aapl", "AAPL", "IF0", "hf_CL", "110022", "000001", "HSI", "%E8", "brk.b", "161725", "920047", "Jane", "Roe", "someone", "other", "third"} {
+	for _, secret := range []string{"600519", "00700", "aapl", "AAPL", "IF0", "hf_CL", "110022", "000001", "HSI", "%E8", "brk.b", "161725", "920047", "doge", "Jane", "Roe", "someone", "other", "third"} {
 		if strings.Contains(got, secret) {
 			t.Errorf("kept %q", secret)
 		}

@@ -44,9 +44,11 @@ version=$(json version mygo.json)
 
 mygo=$(go tool -n mygo)
 targets="darwin-arm64 darwin-amd64 windows-amd64"
+# The display name. The names inside the downloads stay Pulse.
+shown=Probelet
 build=("$mygo" build -platform darwin/arm64,darwin/amd64,windows/amd64 -skip-dmg -skip-installer -o "$out")
 if [ -n "$trial" ]; then
-	"${build[@]}" >"$work/build.log" 2>&1 || { cat "$work/build.log"; die "build failed"; }
+	"${build[@]}" >"$work/build.log" 2>&1 || die "build failed, see $work/build.log"
 else
 	public=$(json updates.publicKey mygo.json) || die "mygo.json has no updates.publicKey"
 	json macos.signCommand mygo.json >/dev/null || die "mygo.json has no macos.signCommand: nothing would be notarized"
@@ -55,22 +57,23 @@ else
 	[ "$(base64 -D <"$PULSE_UPDATE_KEY" | tail -c 32 | base64)" = "$public" ] ||
 		die "the private key is not the one of updates.publicKey"
 	MYGO_UPDATER_PRIVATE_KEY="$(cat "$PULSE_UPDATE_KEY")" "${build[@]}" >"$work/build.log" 2>&1 ||
-		{ cat "$work/build.log"; die "build failed"; }
+		die "build failed, see $work/build.log"
 fi
 
 # The files downloaded by hand say their version: two of them side by side
 # can be told apart.
 download_name() {
 	case $1 in
-	darwin-arm64) echo "Pulse-$version-macos-apple-silicon.dmg" ;;
-	darwin-amd64) echo "Pulse-$version-macos-intel.dmg" ;;
-	windows-amd64) echo "Pulse-$version-windows-x64.zip" ;;
+	darwin-arm64) echo "$shown-$version-macos-apple-silicon.dmg" ;;
+	darwin-amd64) echo "$shown-$version-macos-intel.dmg" ;;
+	windows-amd64) echo "$shown-$version-windows-x64.zip" ;;
 	esac
 }
 
 mounted=
 unmount() {
-	[ -z "$mounted" ] || hdiutil detach -quiet "$mounted" || hdiutil detach -quiet -force "$mounted"
+	# Noted before it is mounted: there may be nothing there yet.
+	[ -z "$mounted" ] || hdiutil detach -quiet "$mounted" 2>/dev/null || hdiutil detach -quiet -force "$mounted" 2>/dev/null || true
 	mounted=
 }
 trap unmount EXIT
@@ -107,7 +110,8 @@ for target in $targets; do
 	darwin-*)
 		ditto "$from/Pulse.app" "$stage/Pulse.app"
 		ln -s /Applications "$stage/Applications"
-		hdiutil create -quiet -volname "Pulse $version" -srcfolder "$stage" -fs HFS+ -format UDZO "$download"
+		hdiutil create -quiet -volname "$shown $version" -srcfolder "$stage" -fs HFS+ -format UDZO "$download" ||
+			die "$target: cannot make the image"
 		[ -n "$trial" ] || notarize_image "$download"
 		;;
 	*)
@@ -119,12 +123,17 @@ for target in $targets; do
 	echo "== $target"
 	case $target in
 	darwin-*)
-		hdiutil attach -quiet -readonly -nobrowse -mountpoint "$check" "$download"
 		mounted=$check
+		hdiutil attach -quiet -readonly -nobrowse -mountpoint "$check" "$download" || die "$target: cannot mount the image"
 		app=$check/Pulse.app
 		diff -r "$from/Pulse.app" "$app" || die "$target: the image differs from the archive"
 		[ "$(readlink "$check/Applications")" = /Applications ] || die "$target: no way to Applications"
 		echo "$(diskutil info "$check" | sed -n 's/^ *Volume Name: *//p'): $(ls "$check" | tr '\n' ' ')"
+		for lang in en zh-Hans; do
+			[ "$(json CFBundleDisplayName "$app/Contents/Resources/$lang.lproj/InfoPlist.strings")" = "$shown" ] ||
+				die "$target: no display name in $lang"
+		done
+		[ "$(json LSHasLocalizedDisplayName "$app/Contents/Info.plist")" = true ] || die "$target: the display name is not used"
 		codesign --verify --deep --strict "$app" || die "$target: bad signature"
 		[ "$(json CFBundleShortVersionString "$app/Contents/Info.plist")" = "$version" ] || die "$target: wrong version"
 		arch=arm64
@@ -146,6 +155,7 @@ for target in $targets; do
 	*)
 		unzip -q "$download" -d "$check"
 		diff -r "$from" "$check/Pulse" || die "$target: the zip differs from the archive"
+		[ -z "$(find "$check/Pulse" -name '*.lproj')" ] || die "$target: carries the Mac's names"
 		file "$check/Pulse/Pulse.exe" | grep -q 'PE32+.*x86-64' || die "$target: wrong architecture"
 		[ -f "$check/Pulse/.mygo-files" ] || [ -n "$trial" ] || die "$target: no .mygo-files"
 		;;

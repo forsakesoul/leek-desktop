@@ -10,6 +10,20 @@
 
 手动下载的文件名带版本号，里面的 `Pulse.app` 和 Windows 的 `Pulse` 文件夹不带：应用内更新原地换内容，带版本号的名字更新后就对不上了，手动装的新版还会和旧版并存成好几份。
 
+## 名字
+
+应用叫 Probelet，磁盘上和协议里仍叫 Pulse。下载文件名和 DMG 卷名用新名；下面这些不改：
+
+| 不改 | 改了会怎样 |
+|---|---|
+| `mygo.json` 的 `name`、`Pulse.app`、可执行文件 | 旧版更新时把新包挪回旧路径，Mac 上文件名仍是 Pulse；手动装新包会和旧的并存 |
+| Windows 的 `Pulse` 文件夹和 `Pulse.exe` | 旧版换完文件后启动的仍是 `Pulse.exe`，等于一直更新不成 |
+| `identifier`、更新公钥、tar.gz 和 `update-*.json` 的名字 | 旧版不接受或找不到更新 |
+| 数据目录 `pulse/` | 旧数据读不到 |
+| 单实例锁和退回记录用的名字（`internal/app/app.go` 的 `claim`） | 新旧两版能同时开；启动失败退回后，旧版读不到记录，会再次提供坏版本 |
+
+Mac 靠 `LSHasLocalizedDisplayName` 和 `resources/darwin/*.lproj/InfoPlist.strings` 显示新名，Windows 靠 `windows.displayName`。
+
 ## 步骤
 
 1. 改版本号，提交并推到 main，等两个系统的 CI 通过。

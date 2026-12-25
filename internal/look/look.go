@@ -18,7 +18,11 @@ import (
 )
 
 // AppName gives nothing away in either look.
-const AppName = "Pulse"
+const AppName = "Probelet"
+
+// DiskName is what the app was first called. The files of the app keep it:
+// an update puts the new version where the old one was.
+const DiskName = "Pulse"
 
 // Tone is the color role of a value or a line.
 type Tone int
@@ -87,7 +91,7 @@ var plainWords = Words{
 	Themes: [4]string{"蓝灰", "石墨", "纸墨", "终端"},
 	Choose: "挑选", ShowAll: "全部显示", PanelNote: "浮窗也只显示这几只", ShowInPanel: "在浮窗里显示", InPanel: "浮窗里有",
 	MenuBar: "菜单栏", QuietClosed: "休市时只留图标",
-	PrevCode: "上一只", NextCode: "下一只", StepKeys: "菜单栏上一只 / 下一只",
+	PrevCode: "上一只", NextCode: "下一只", StepKeys: "上一只 / 下一只",
 	ExportLogs: "导出日志",
 	Back:       "返回", HideList: "收起列表", ShowList: "展开列表", ChartRow: "走势图",
 	Dollar: "美元", SinceEight: "较 8 点", AtEight: "8 点价", TapToAdd: "点一下添加",
@@ -112,7 +116,7 @@ var veiledWords = Words{
 	Themes: [4]string{"Slate", "Graphite", "Paper", "Console"},
 	Choose: "Choose", ShowAll: "Show all", PanelNote: "Also in the floating panel", ShowInPanel: "Show in panel", InPanel: "In panel",
 	MenuBar: "Menu bar", QuietClosed: "Icon only when idle",
-	PrevCode: "Previous service", NextCode: "Next service", StepKeys: "Previous / next service",
+	PrevCode: "Previous service", NextCode: "Next service", StepKeys: "Previous / next",
 	ExportLogs: "Export logs",
 	Back:       "Back", HideList: "Hide list", ShowList: "Show list", ChartRow: "Chart",
 }
@@ -127,7 +131,6 @@ func (l Look) Words() Words {
 	}
 	if !Mac {
 		w.Pin, w.Pinned = l.pick("放托盘", "Pin to tray"), l.pick("已在托盘", "Pinned")
-		w.StepKeys = l.pick("托盘上一只 / 下一只", w.StepKeys)
 		// Windows has no way to put a window on every desktop.
 		w.KeepOnTopNote = l.pick("盖在其他窗口上面", "Above other windows")
 	}

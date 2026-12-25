@@ -756,11 +756,27 @@ func dataDir(args []string) (string, error) {
 	return filepath.Join(config, "pulse"), err
 }
 
+// claim takes the lock that keeps a second copy from overwriting the data,
+// and names the app. The lock and the updater's note of a version put back go
+// by the name, so both stay under the one older versions have.
+func claim() bool {
+	mygo.App.SetName(look.DiskName)
+	if !mygo.App.RequestSingleInstanceLock() {
+		return false
+	}
+	config, err := os.UserConfigDir()
+	if err != nil {
+		log.Print(err)
+		return true // the old name stays, and so do the paths
+	}
+	mygo.App.SetPath(mygo.PathUserData, filepath.Join(config, look.DiskName))
+	mygo.App.SetName(look.AppName)
+	return true
+}
+
 // Run runs the app until it quits.
 func Run() {
-	mygo.App.SetName(look.AppName)
-	// Two of them would overwrite each other's data.
-	if !mygo.App.RequestSingleInstanceLock() {
+	if !claim() {
 		return
 	}
 	logDir, err := mygo.App.Path(mygo.PathLogs)

@@ -49,12 +49,12 @@ func (l Look) UpdateStatus(s updates.State, version, running string, percent int
 		return l.pick("更新没成功，当前版本不受影响", "Update failed. Nothing was changed")
 	case updates.Misplaced:
 		if windows {
-			return l.pick("先把 Pulse 文件夹解压到固定位置，再打开就能更新", "Extract the Pulse folder to a permanent location, then reopen to get updates")
+			return l.pick("先把 "+DiskName+" 文件夹解压到固定位置，再打开就能更新", "Extract the "+DiskName+" folder to a permanent location, then reopen to get updates")
 		}
-		return l.pick("退出后把 Pulse 拖进“应用程序”，再打开就能更新", "Quit, move Pulse to Applications, then reopen to get updates")
+		return l.pick("退出后把 "+AppName+" 拖进“应用程序”，再打开就能更新", "Quit, move "+AppName+" to Applications, then reopen to get updates")
 	case updates.NoAccess:
 		if windows {
-			return l.pick("这个文件夹不能写入，换到自己的用户文件夹里就能更新", "This folder is read-only. Move Pulse to your user folder to get updates")
+			return l.pick("这个文件夹不能写入，换到自己的用户文件夹里就能更新", "This folder is read-only. Move "+DiskName+" to your user folder to get updates")
 		}
 		return l.pick("当前账户不能更新，请手动下载新版", "This account can't install updates")
 	case updates.Undone:

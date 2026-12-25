@@ -353,3 +353,21 @@ func TestARowReadsItsNewPrice(t *testing.T) {
 	}
 	t.Errorf("no row: %+v", tt.AccessAll())
 }
+
+// The row with two recorders has the least room for its label.
+func TestTheStepKeysLabelIsOneLine(t *testing.T) {
+	for _, plain := range []bool{false, true} {
+		a := newTestApp(t)
+		a.data.Plain = plain
+		a.saved.Set(a.data.Clone())
+		a.openSettings()
+		tt := ui.NewTester(a.mainView, narrowW, 1600)
+		tt.Advance(time.Second)
+		w := a.look().Words()
+		one, ok := tt.Find(w.ShowKey)
+		two, found := tt.Find(w.StepKeys)
+		if !ok || !found || two.H != one.H {
+			t.Errorf("plain %v: %q is %v high, %q %v", plain, w.StepKeys, two.H, w.ShowKey, one.H)
+		}
+	}
+}

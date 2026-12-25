@@ -30,7 +30,7 @@ var (
 	// Sina's quote addresses carry theirs without a question mark.
 	list = regexp.MustCompile(`\blist=[^\s"']*`)
 	// The codes as the app, Sina and Tencent write them, and bare ones.
-	codes = regexp.MustCompile(`(?i:(sh|sz|bj)\d{6}|hk\d{5}|(usr_|gb_)[a-z0-9.$_]+|(nf_|hf_)[a-z0-9]+|fu?_\d{6})|hk[A-Z]{2,}|\bus[A-Z][A-Z0-9.]*|\b\d{6}\b`)
+	codes = regexp.MustCompile(`(?i:(sh|sz|bj)\d{6}|hk\d{5}|(usr_|gb_)[a-z0-9.$_]+|(nf_|hf_)[a-z0-9]+|fu?_\d{6}|cc_[a-z]+|btc_btc[a-z]+)|hk[A-Z]{2,}|\bus[A-Z][A-Z0-9.]*|\b\d{6}\b`)
 	// Anyone's home, as a stack trace or another machine's error has it.
 	homes = regexp.MustCompile(`(?i)(/Users/|/home/|[a-z]:[\\/]+Users[\\/]+)[^\\/\s"':]+`)
 )

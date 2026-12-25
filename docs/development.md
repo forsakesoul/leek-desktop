@@ -7,7 +7,7 @@ go tool mygo dev       # 开发运行
 go vet ./... && go test -race ./...
 ```
 
-应用本体在 `internal/app`，根目录的 `main.go` 只调用它。界面上的文字和颜色都来自 `internal/look`，换伪装只改这一层。
+应用本体在 `internal/app`，根目录的 `main.go` 只调用它。界面上的文字和颜色都来自 `internal/look`，换伪装只改这一层。显示名是 Probelet，文件名仍是 Pulse，原因见[发布](release.md#名字)。
 
 ## 打包
 

@@ -428,7 +428,7 @@ func TestAlerts(t *testing.T) {
 		return apptest.Notifications()
 	}
 	got := cross()
-	if len(got) != 1 || got[0].Title != "Pulse" || got[0].Body != "edge/txkg latency above threshold" || revealing(got[0].Body) {
+	if len(got) != 1 || got[0].Title != look.AppName || got[0].Body != "edge/txkg latency above threshold" || revealing(got[0].Body) {
 		t.Fatalf("veiled: %+v", got)
 	}
 	a.data.Plain = true
@@ -593,7 +593,7 @@ func TestHiddenNotifiesVeiled(t *testing.T) {
 		a.checkAlerts([]quote.Quote{{Code: "hk00700", Name: "腾讯控股", Price: price, Source: quote.Tencent}})
 	}
 	(<-posted)()
-	if got := apptest.Notifications(); len(got) != 1 || got[0].Title != "Pulse" || revealing(got[0].Body) {
+	if got := apptest.Notifications(); len(got) != 1 || got[0].Title != look.AppName || revealing(got[0].Body) {
 		t.Errorf("hidden in the plain look: %+v", got)
 	}
 }

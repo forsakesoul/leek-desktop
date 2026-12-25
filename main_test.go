@@ -88,6 +88,10 @@ func noneRevealing(t *testing.T, where string, texts []string) {
 	}
 }
 
+// fringe is how many such pixels the colored edges of ClearType text may
+// make on Windows; a red or green word has dozens.
+var fringe = map[string]int{"windows": 4}[runtime.GOOS]
+
 // redOrGreen counts the pixels in the colors of a rise or a fall.
 func redOrGreen(img *image.RGBA) (n int) {
 	near := func(v uint32, want int) bool { return max(int(v>>8)-want, want-int(v>>8)) < 24 }
@@ -110,7 +114,7 @@ func TestVeiledShowsNothingOfMarkets(t *testing.T) {
 		t.Helper()
 		tt.Frame()
 		noneRevealing(t, where, tt.Texts())
-		if n := redOrGreen(tt.Image()); n > 0 {
+		if n := redOrGreen(tt.Image()); n > fringe {
 			t.Errorf("%s: %d red or green pixels", where, n)
 		}
 	}
@@ -636,7 +640,7 @@ func TestOptionShowsWhatIsReal(t *testing.T) {
 			t.Fatalf("%s starts out unveiled", name)
 		}
 		tt.HoldModifiers(ui.Alt)
-		if !real() || redOrGreen(tt.Image()) == 0 {
+		if !real() || redOrGreen(tt.Image()) <= fringe {
 			t.Errorf("%s: Option shows %q", name, tt.Texts())
 		}
 		tt.SetFocused(false)

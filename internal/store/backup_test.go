@@ -92,6 +92,23 @@ func TestReplaceIsAllOrNothing(t *testing.T) {
 		t.Error("a copy was written over")
 	}
 
+	// The copy can be kept and the data then not written: a folder is where
+	// the last data goes.
+	was = onDisk()
+	bak := filepath.Join(dir, "data.json.bak")
+	os.Remove(bak)
+	if err := os.MkdirAll(filepath.Join(bak, "full"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	held := s.Data.Clone()
+	if _, err := s.Replace("restore", func(d *Data) { d.Stocks = []string{"hk00700"} }); err == nil {
+		t.Fatal("written without a backup of what was there")
+	}
+	if !reflect.DeepEqual(s.Data, held) || onDisk() != was {
+		t.Errorf("changed: %+v", s.Data)
+	}
+	os.RemoveAll(bak)
+
 	if runtime.GOOS == "windows" || os.Getuid() == 0 {
 		return // a folder cannot be made read only
 	}
@@ -126,5 +143,13 @@ func TestWriteFileKeepsWhatWasThereToItself(t *testing.T) {
 	left, _ := os.ReadDir(filepath.Dir(path))
 	if string(b) != "new" || len(left) != 1 || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("%q %v %d", b, info.Mode(), len(left))
+	}
+}
+
+func TestTheMenuBarStaysOnSomethingListed(t *testing.T) {
+	d := Data{MenuBar: "sh600519"}
+	d.SetLists(Data{Stocks: []string{"sz000001"}, MenuBar: "hk00700"})
+	if d.MenuBar != "sz000001" {
+		t.Error(d.MenuBar)
 	}
 }

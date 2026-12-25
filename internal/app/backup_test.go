@@ -261,3 +261,25 @@ func TestBackUpAndRestoreByTheButtons(t *testing.T) {
 	has("Config restored. Undo until the next edit.")
 	noneRevealing(t, "the veiled banner", tt.Texts())
 }
+
+// What was said of the lists as they were goes with them.
+func TestARestoreStartsTheWindowOver(t *testing.T) {
+	a := newTestApp(t) // with the detail of sh600519 open
+	a.write()
+	a.edit.filter.Set("g0")
+	a.abbrTried["gone"] = true
+	a.edit.backup.Set(lists("sh600519"))
+	a.applyRestore()
+	if a.edit.filter.Peek() != "all" || a.edit.opened.Peek() != "" || a.abbrTried["gone"] {
+		t.Error(a.edit.filter.Peek(), a.edit.opened.Peek(), a.abbrTried)
+	}
+	// The data file's own backup is another way back, with nothing to undo.
+	if a.undo.Peek() == nil {
+		t.Fatal("no undo")
+	}
+	a.write() // .bak now lists the same, so only going back to it takes the undo
+	a.restore()
+	if a.undo.Peek() != nil {
+		t.Error("an undo of what is no longer there")
+	}
+}

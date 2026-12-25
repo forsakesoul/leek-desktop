@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"leek-desktop/internal/quote"
+	"leek-desktop/internal/store"
 	"leek-desktop/internal/updates"
 )
 
@@ -402,5 +403,85 @@ func TestACandleReadingOutlastsARefresh(t *testing.T) {
 	tt.Frame()
 	if got := a.edit.hover.Peek(); got != at {
 		t.Errorf("reading %d, was %d", got, at)
+	}
+}
+
+// Removing the only stock of a view while its candles are on the way ends the
+// requests for it.
+func TestRemovingTheOneOnShowEndsItsRequests(t *testing.T) {
+	for filter, code := range map[string]string{"all": "sh600519", "hk": "hk00700"} {
+		t.Run(filter, func(t *testing.T) {
+			a, f, _ := charting(t)
+			posted := make(chan func(), 64)
+			a.onMain = func(fn func()) { posted <- fn }
+			if filter == "all" {
+				a.data.Stocks, a.data.FundGroups = []string{code}, nil
+				a.saved.Set(a.data.Clone())
+			}
+			a.edit.filter.Set(filter)
+			tt := ui.NewTester(a.mainView, 980, 700)
+			if err := tt.Click("Daily"); err != nil {
+				t.Fatal(err, tt.Texts())
+			}
+			tt.Advance(time.Second)
+			(<-posted)() // the pause is over
+			(<-posted)() // its turn: the request is on the way
+			a.change(func(d *store.Data) error { d.RemoveStock(code); return nil })
+			tt.Advance(time.Second)
+			for end := time.After(3 * seriesGap); ; {
+				select {
+				case fn := <-posted:
+					fn()
+					tt.Frame()
+					continue
+				case <-end:
+				}
+				break
+			}
+			if len(f.asked) != 1 {
+				t.Errorf("asked %q", f.asked)
+			}
+			if _, ok := (*a.kline.sets)[code]; ok {
+				t.Error("a record of what is not listed")
+			}
+		})
+	}
+}
+
+// Narrowed there is no chart to ask for; widened it is asked for at once.
+func TestAWindowWidenedAsksAtOnce(t *testing.T) {
+	a, on, _ := running(t, func() *app {
+		a := newTestApp(t)
+		for _, code := range a.data.Stocks {
+			a.abbrTried[code] = true
+		}
+		a.quotes = quote.New(&http.Client{Transport: &source{}}, false, nil)
+		return a
+	})
+	on(func() {
+		a.open()
+		a.timer.Stop() // the next quotes would ask as well
+	})
+	on(func() { a.edit.period.Set(daily) })
+	time.Sleep(klinePause / 3) // drawn, and not yet asked for
+	on(func() {
+		if a.kline.code != "sh600519" || a.kline.period != daily {
+			t.Fatalf("the detail wants %q %d", a.kline.code, a.kline.period)
+		}
+		a.window.SetBounds(mygo.Rectangle{Width: 700, Height: 600})
+	})
+	time.Sleep(klinePause + 200*time.Millisecond)
+	had := func() (n int) {
+		on(func() { n = len((*a.kline.sets)["sh600519"].Days) })
+		return n
+	}
+	if had() != 0 {
+		t.Fatal("asked with no room for a chart")
+	}
+	on(func() { a.window.SetBounds(mygo.Rectangle{Width: 980, Height: 600}) })
+	for end := time.Now().Add(15 * seriesGap); had() == 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("not asked for on widening")
+		}
 	}
 }

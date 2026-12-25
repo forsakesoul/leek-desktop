@@ -92,7 +92,9 @@ func weeksStale(weeks, days []quote.Candle) bool {
 // the weekly chart the weeks.
 func (a *app) candlesDue(now time.Time) (week, ok bool) {
 	k := &a.kline
-	if k.period == live || !quote.HasCandles(k.code) || now.Before(a.minutes.Until) {
+	// A code taken off the list keeps no record, so nothing would count the
+	// requests for it.
+	if !slices.Contains(a.data.Codes(), k.code) || k.period == live || !quote.HasCandles(k.code) || now.Before(a.minutes.Until) {
 		return false, false
 	}
 	c, q := (*k.sets)[k.code], a.prices.Peek()[k.code]

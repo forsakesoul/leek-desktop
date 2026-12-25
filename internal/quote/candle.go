@@ -239,9 +239,15 @@ func CandlesDue(code string, f CandleFetch, have bool, q Quote, now time.Time) b
 		return false
 	}
 	if !f.OK.IsZero() {
-		if ok := LocalTime(code, f.OK); ok.Format("20060102") == today {
-			// A US stock's close cannot be taken from its late quotes.
-			return marketOf(code) == "us" && ok.Hour() < 16 && local.Hour() >= 16
+		ok := LocalTime(code, f.OK)
+		// A US stock's close cannot be taken from its late quotes, so what was
+		// had before it is asked for again, on whatever day.
+		if marketOf(code) == "us" && ok.Hour() < 16 && ok.Weekday() != time.Saturday && ok.Weekday() != time.Sunday &&
+			!local.Before(time.Date(ok.Year(), ok.Month(), ok.Day(), 16, 0, 0, 0, ok.Location())) {
+			return true
+		}
+		if ok.Format("20060102") == today {
+			return false
 		}
 	}
 	// Before the open an ex-dividend day may not be adjusted for yet.

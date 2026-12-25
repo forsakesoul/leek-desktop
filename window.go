@@ -1127,6 +1127,7 @@ func (a *app) detail(l look.Look, filter string, width float32) {
 		data := a.saved.Get()
 		code := a.detailCode(data, filter, a.edit.selected.Get())
 		if code == "" {
+			a.wantCandles("", live)
 			return
 		}
 		period := live

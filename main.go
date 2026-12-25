@@ -408,6 +408,8 @@ func (a *app) open() {
 			ContentProtection: !a.data.Unprotected,
 			Content:           ui.View(a.mainView),
 		})
+		// Widened to where the detail shows, a chart may be due.
+		a.window.OnResize(a.fetchCandles)
 		a.window.OnClosed(func() {
 			a.window = nil
 			a.kline.code, a.kline.period = "", live
@@ -420,6 +422,7 @@ func (a *app) open() {
 	}
 	mygo.App.Focus() // an app without a Dock icon stays behind otherwise
 	a.fetchSeries()
+	a.fetchCandles() // back in sight, it need not wait for the next quotes
 }
 
 // toggleHidden puts everything out of sight but a bare menu bar icon, or

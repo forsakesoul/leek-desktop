@@ -246,3 +246,29 @@ func TestCandlesDue(t *testing.T) {
 		t.Error("US: once after the close")
 	}
 }
+
+// A US stock's candles had while it traded are asked for again after the
+// close, also once New York is past midnight.
+func TestUSCloseIsFetchedOnALaterDay(t *testing.T) {
+	at := func(month time.Month, day, hour int) time.Time {
+		return time.Date(2026, month, day, hour, 0, 0, 0, newYork)
+	}
+	had := func(t time.Time) CandleFetch {
+		return CandleFetch{Day: t.Format("20060102"), Tries: 1, At: t, OK: t}
+	}
+	for name, c := range map[string]struct{ during, later, after time.Time }{
+		"past midnight":            {at(12, 23, 11), at(12, 24, 1), at(12, 24, 2)},
+		"over the weekend":         {at(12, 18, 11), at(12, 19, 10), at(12, 20, 10)},
+		"as summer time ends":      {at(10, 30, 15), at(11, 2, 1), at(11, 2, 2)},
+		"as summer time begins":    {at(3, 6, 15), at(3, 9, 1), at(3, 9, 2)},
+		"the same day, past close": {at(12, 23, 15), at(12, 23, 16), at(12, 23, 18)},
+	} {
+		q := Quote{Time: c.during}
+		if !CandlesDue("usr_aapl", had(c.during), true, q, c.later) {
+			t.Errorf("%s: the close is not asked for", name)
+		}
+		if CandlesDue("usr_aapl", had(c.later), true, q, c.after) {
+			t.Errorf("%s: asked for twice", name)
+		}
+	}
+}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"image"
 	"io"
 	"maps"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/apptest"
+	style "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"leek-desktop/internal/alert"
@@ -89,23 +89,37 @@ func noneRevealing(t *testing.T, where string, texts []string) {
 	}
 }
 
-// fringe is how many such pixels the colored edges of ClearType text may
-// make on Windows; a red or green word has dozens.
-var fringe = map[string]int{"windows": 4}[runtime.GOOS]
-
-// redOrGreen counts the pixels in the colors of a rise or a fall.
+// redOrGreen counts the pixels in the colors of a rise or a fall that have
+// another to their right. A colored word has them; the lone ones along the
+// edges of ClearType text, a column of each hue, do not count.
 func redOrGreen(img *image.RGBA) (n int) {
-	near := func(v uint32, want int) bool { return max(int(v>>8)-want, want-int(v>>8)) < 24 }
+	near := func(v uint8, want int) bool { return max(int(v)-want, want-int(v)) < 24 }
+	colored := func(x, y int) bool {
+		c := img.RGBAAt(x, y) // zero outside
+		return near(c.R, 0xd0) && near(c.G, 0x3b) && near(c.B, 0x2f) || near(c.R, 0x0a) && near(c.G, 0x8f) && near(c.B, 0x6a)
+	}
 	b := img.Bounds()
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
-			r, g, bl, _ := img.At(x, y).RGBA()
-			if near(r, 0xd0) && near(g, 0x3b) && near(bl, 0x2f) || near(r, 0x0a) && near(g, 0x8f) && near(bl, 0x6a) {
+			if colored(x, y) && colored(x+1, y) {
 				n++
 			}
 		}
 	}
 	return n
+}
+
+// The smallest colored thing shown must not slip past the count.
+func TestASmallColoredWordIsSeen(t *testing.T) {
+	for _, color := range []style.Color{colorUp, colorDown} {
+		for _, word := range []string{"+3", "−1", "涨"} {
+			tt := ui.NewTester(func() { ui.Text(word).Style(style.FontSize(11.5), style.TextColor(color)) }, 60, 30)
+			tt.Frame()
+			if redOrGreen(tt.Image()) == 0 {
+				t.Errorf("%q in %v is missed", word, color)
+			}
+		}
+	}
 }
 
 func TestVeiledShowsNothingOfMarkets(t *testing.T) {
@@ -115,9 +129,7 @@ func TestVeiledShowsNothingOfMarkets(t *testing.T) {
 		t.Helper()
 		tt.Frame()
 		noneRevealing(t, where, tt.Texts())
-		img := tt.Image()
-		logHits(t, where, img)
-		if n := redOrGreen(img); n > fringe {
+		if n := redOrGreen(tt.Image()); n > 0 {
 			t.Errorf("%s: %d red or green pixels", where, n)
 		}
 	}
@@ -643,7 +655,7 @@ func TestOptionShowsWhatIsReal(t *testing.T) {
 			t.Fatalf("%s starts out unveiled", name)
 		}
 		tt.HoldModifiers(ui.Alt)
-		if !real() || redOrGreen(tt.Image()) <= fringe {
+		if !real() || redOrGreen(tt.Image()) == 0 {
 			t.Errorf("%s: Option shows %q", name, tt.Texts())
 		}
 		tt.SetFocused(false)
@@ -968,25 +980,4 @@ func TestHidingBringsBackWhatWasOpen(t *testing.T) {
 			t.Errorf("plain title %q", a.title())
 		}
 	})
-}
-
-// logHits is temporary: which pixels of a veiled view count as red or green.
-func logHits(t *testing.T, where string, img *image.RGBA) {
-	b := img.Bounds()
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			one := img.SubImage(image.Rect(x, y, x+1, y+1)).(*image.RGBA)
-			if redOrGreen(one) == 0 {
-				continue
-			}
-			var around []string
-			for dy := -1; dy <= 1; dy++ {
-				for dx := -2; dx <= 2; dx++ {
-					c := img.RGBAAt(x+dx, y+dy)
-					around = append(around, fmt.Sprintf("%02x%02x%02x", c.R, c.G, c.B))
-				}
-			}
-			t.Logf("HIT %s (%d,%d) %v", where, x, y, around)
-		}
-	}
 }

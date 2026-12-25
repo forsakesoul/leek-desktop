@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"time"
@@ -73,6 +74,7 @@ type app struct {
 
 	// What the views show.
 	saved   *ui.Signal[store.Data] // a copy of data's
+	layout  *ui.Memo[store.Data]   // unnamed, changed only when it is
 	prices  *ui.Signal[map[string]quote.Quote]
 	series  *ui.Signal[map[string]quote.Series]
 	rates   *ui.Signal[quote.Rates]
@@ -149,6 +151,7 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 	if data.Broken != nil {
 		a.problem.Set(saying(data.Broken))
 	}
+	a.layout = ui.NewMemoFunc(a.unnamed, func(x, y store.Data) bool { return reflect.DeepEqual(x, y) })
 	a.prices.Set(a.latest())
 	a.readMinutes()
 	a.readCandles()
@@ -163,11 +166,21 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 // look is the look chosen, as the menu bar and native menus show it.
 func (a *app) look() look.Look { return look.Look{Veiled: !a.data.Plain} }
 
+// unnamed is the data as the views lay themselves out by it: all but the names
+// given while veiled, which are written one at a time as codes are added, and
+// would remake what is under the pointer, losing the click. Whatever shows a
+// name reads it from saved.
+func (a *app) unnamed() store.Data {
+	data := a.saved.Get()
+	data.Aliases = nil
+	return data
+}
+
 // viewLook is the look of a window: holding Option shows what is real for as
 // long as the window has the keyboard. Elsewhere there is no such peek: the
 // Alt of Alt+Tab would flash the real names.
 func (a *app) viewLook(c *ui.Context) look.Look {
-	data := a.saved.Get()
+	data := a.layout.Get()
 	peek := look.Mac && c.Modifiers()&ui.Alt != 0 && c.WindowActive().Get()
 	return look.Look{Veiled: !data.Plain && !peek}
 }

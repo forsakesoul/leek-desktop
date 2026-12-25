@@ -17,7 +17,7 @@ func (a *app) panelView() {
 	c.Root().Style(s.Background(s.Transparent))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
 		ui.Dynamic(func() {
-			l, data := a.viewLook(c), a.saved.Get()
+			l, data := a.viewLook(c), a.layout.Get()
 			w := l.Words()
 			choosing := a.edit.choosing.Get()
 			all, picked := data.Codes(), data.PanelCodes()
@@ -85,7 +85,7 @@ func (a *app) panelView() {
 							tick(in)
 						}
 						ui.Dynamic(func() {
-							r := l.Row(quoteOf(a.prices.Get(), code), data.Aliases[code])
+							r := l.Row(quoteOf(a.prices.Get(), code), a.saved.Get().Aliases[code])
 							ui.Row().Style(across, s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
 								ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 									name := ui.Text(r.Name).Style(oneRow, s.FontWeight(s.Medium))

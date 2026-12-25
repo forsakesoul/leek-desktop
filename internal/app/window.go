@@ -380,7 +380,7 @@ func (a *app) holdingOf(l look.Look, code string) {
 		return
 	}
 	w := l.Words()
-	h, held := a.saved.Get().Holdings[code]
+	h, held := a.layout.Get().Holdings[code]
 	divider()
 	ui.Column().Style(s.Padding(10, 0), s.Gap(6)).Children(func() {
 		label := w.AddHolding
@@ -788,7 +788,7 @@ func (a *app) settingsDialog(l look.Look) {
 
 // themeCards are the themes, each a swatch of its own colors and a name.
 func (a *app) themeCards(w look.Words) {
-	chosen := themeName(a.saved.Get().Theme)
+	chosen := themeName(a.layout.Get().Theme)
 	ui.Row().Style(s.Gap(8), s.Shrink(0)).Children(func() {
 		for i, name := range themeNames {
 			card := ui.ButtonBase().Key("theme-"+name).Label(w.Themes[i]).Checked(name == chosen).
@@ -1126,7 +1126,7 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 	divider()
 	ui.Dynamic(func() {
 		switch {
-		case len(shown(a.saved.Get(), filter)) > 0:
+		case len(shown(a.layout.Get(), filter)) > 0:
 		case filter == "crypto" && !l.Veiled:
 			a.coinsToAdd(l)
 		default:
@@ -1135,7 +1135,7 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 	})
 	// The rows are of codes alone, and only what is in them follows the
 	// quotes: a row made anew between press and release loses the click.
-	codes := func() []string { return shown(a.saved.Get(), filter) }
+	codes := func() []string { return shown(a.layout.Get(), filter) }
 	ui.List(codes, func(code string) string { return code }, func(code string, r ui.ListRow) {
 		r.Element().ContextMenu(func(m *ui.Menu) {
 			i := slices.Index(shown(a.data.Data, filter), code)
@@ -1296,7 +1296,7 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 	// A click is lost, and the focus with it, on a button made anew between
 	// press and release: only what shows the quote is made again with it.
 	ui.Dynamic(func() {
-		data := a.saved.Get()
+		data := a.layout.Get()
 		code := detailCode(data, filter, a.edit.opened.Get())
 		if code == "" {
 			return
@@ -1309,7 +1309,7 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 		quoted := func(fn func(q quote.Quote, r look.Row)) {
 			ui.Dynamic(func() {
 				q := quoteOf(a.prices.Get(), code)
-				fn(q, l.Row(q, data.Aliases[code]))
+				fn(q, l.Row(q, a.saved.Get().Aliases[code]))
 			})
 		}
 		ui.Row().Style(s.Gap(8), s.Shrink(0)).Children(func() {
@@ -1426,7 +1426,7 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 		}
 		a.rulesOf(l, code)
 		if a.guided(l) {
-			ui.Text(l.VeiledName(code, data.Aliases[code])).Style(muted, s.Padding(6, 0, 0))
+			ui.Text(func() string { return l.VeiledName(code, a.saved.Get().Aliases[code]) }).Style(muted, s.Padding(6, 0, 0))
 		}
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			if code == data.MenuBar {
@@ -1443,12 +1443,12 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 // coinsToAdd is the coins not listed yet, to add with a click.
 func (a *app) coinsToAdd(l look.Look) {
 	ui.Dynamic(func() {
-		listed := a.saved.Get().Stocks
+		listed := a.layout.Get().Stocks
 		left := slices.DeleteFunc(quote.Coins(), func(m quote.Match) bool { return slices.Contains(listed, m.Code) })
 		if len(left) == 0 {
 			return
 		}
-		if len(shown(a.saved.Get(), "crypto")) > 0 {
+		if len(shown(a.layout.Get(), "crypto")) > 0 {
 			divider()
 		}
 		ui.Column().Style(s.Padding(10, 18, 14), s.Gap(6), s.Shrink(0)).Children(func() {
@@ -1492,7 +1492,7 @@ func (a *app) addFirst(filter string) {
 func (a *app) searchResults(l look.Look, filter string) {
 	e := &a.edit
 	ui.Dynamic(func() {
-		data := a.saved.Get()
+		data := a.layout.Get()
 		result := func(label string, buttons func()) {
 			ui.Row().Style(across, s.Padding(2, 18)).Children(func() {
 				ui.Text(label).Style(s.Grow(1), oneRow)
@@ -1630,7 +1630,7 @@ func (a *app) mainView() {
 	})
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Dynamic(func() {
-			l, data := a.viewLook(c), a.saved.Get()
+			l, data := a.viewLook(c), a.layout.Get()
 			filter := filterOf(data, e.filter.Get())
 			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 				a.sidebar(c, l, data, filter)
@@ -1694,7 +1694,7 @@ func (a *app) listPane(c *ui.Context, l look.Look, filter string, show func() pa
 		a.searchResults(l, filter)
 		a.list(l, filter, shape)
 		ui.Dynamic(func() {
-			if filter == "crypto" && !l.Veiled && len(shown(a.saved.Get(), filter)) > 0 {
+			if filter == "crypto" && !l.Veiled && len(shown(a.layout.Get(), filter)) > 0 {
 				a.coinsToAdd(l)
 			}
 		})

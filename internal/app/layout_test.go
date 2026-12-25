@@ -371,3 +371,81 @@ func TestTheStepKeysLabelIsOneLine(t *testing.T) {
 		}
 	}
 }
+
+// A name is written while veiled for each code added, one at a time: a click in
+// flight then is still taken.
+func TestAClickOutlastsANameBeingWritten(t *testing.T) {
+	a, tt, _ := window(t, wideW)
+	panel := ui.NewTester(a.panelView, panelWidth, panelHeight)
+	writes := 0
+	click := func(in *ui.Tester, name string, taken func() bool) {
+		t.Helper()
+		in.Advance(time.Second)
+		r, ok := in.Find(name)
+		if !ok {
+			t.Errorf("no %q in %q", name, in.Texts())
+			return
+		}
+		at := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+		in.Press(at, 0)
+		writes++
+		a.save(func(d *store.Data) error { return d.SetAlias("sh000001", "n"+string(rune('a'+writes))) })
+		in.Frame()
+		in.Release(at)
+		in.Advance(time.Second)
+		if !taken() {
+			t.Errorf("the click on %q is lost", name)
+		}
+	}
+	click(tt, "edge/txkg", func() bool { return a.edit.opened.Peek() == "hk00700" })
+	click(tt, "Rename", a.edit.naming.Peek)
+	a.edit.naming.Set(false)
+	click(tt, "core", func() bool { return a.edit.filter.Peek() == "a" })
+	a.closeDetail()
+	// A row of the panel opens the window, which the main thread alone may.
+	done := make(chan struct{})
+	mygo.RunOnMain(func() {
+		defer close(done)
+		click(panel, "core/gzmt", func() bool { return a.edit.opened.Peek() == "sh600519" })
+		if a.window != nil {
+			a.window.Close()
+		}
+	})
+	<-done
+}
+
+// The names written do show at once.
+func TestAWrittenNameAndTheFilterShowAtOnce(t *testing.T) {
+	a, tt, _ := window(t, wideW)
+	views := []*ui.Tester{tt, ui.NewTester(a.panelView, panelWidth, panelHeight), ui.NewTester(a.floatView, floatWidth, 400)}
+	press(t, tt, "core/gzmt")
+	a.save(func(d *store.Data) error { return d.SetAlias("sh600519", "fresh") })
+	for i, v := range views {
+		v.Advance(time.Second)
+		if !v.HasText("core/fresh") {
+			t.Errorf("view %d: %q", i, v.Texts())
+		}
+	}
+}
+
+func TestAWrittenNameLeavesTheKeyboardWhereItWas(t *testing.T) {
+	a, tt, is := window(t, wideW)
+	write := func(name string) {
+		t.Helper()
+		a.save(func(d *store.Data) error { return d.SetAlias("sh000001", name) })
+		tt.Advance(time.Second)
+	}
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.HoldModifiers(0)
+	tt.Type("ab")
+	write("one")
+	if !tt.Focused("Add service…") || a.edit.query.Peek() != "ab" {
+		t.Errorf("the search: %q", a.edit.query.Peek())
+	}
+	a.clearSearch()
+	press(t, tt, "core/gzmt")
+	write("two")
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	is("down a row after a write", "LD", "sh000001")
+}

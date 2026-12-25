@@ -15,7 +15,7 @@ func (a *app) guided(l look.Look) bool { return !l.Veiled && a.saved.Peek().Plai
 // hint is the line of a first run, until it is dismissed.
 func (a *app) hint(l look.Look) {
 	ui.Dynamic(func() {
-		data := a.saved.Get()
+		data := a.layout.Get()
 		if !a.guided(l) || !data.Hint {
 			return
 		}

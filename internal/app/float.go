@@ -314,18 +314,18 @@ func (a *app) floatView() {
 	c.Root().Style(s.Background(s.Transparent))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(floatPad, 0), s.Background(s.Palette.Background)).DragWindow().OnHover(a.hoverFloat).Children(func() {
 		ui.Dynamic(func() {
-			data := a.saved.Get()
+			data := a.layout.Get()
 			l := look.Look{Veiled: !data.Plain}
 			w := l.Words()
 			codes := data.PanelCodes()
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Dynamic(func() {
-					prices := a.prices.Get()
+					prices, aliases := a.prices.Get(), a.saved.Get().Aliases
 					if len(codes) == 0 {
 						ui.Text(w.Empty).Style(muted, s.Padding(4, 10))
 					}
 					for _, code := range codes {
-						r := l.Row(quoteOf(prices, code), data.Aliases[code])
+						r := l.Row(quoteOf(prices, code), aliases[code])
 						ui.Row().Style(across, s.Gap(6), s.Height(floatRow), s.Shrink(0), s.Padding(0, 10)).Children(func() {
 							ui.Text(r.Name).Style(oneRow, s.Width(0), s.Grow(1), s.FontSize(12))
 							if !l.Veiled {

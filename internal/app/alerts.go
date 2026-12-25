@@ -102,7 +102,7 @@ func (a *app) saveRule() {
 
 // rulesOf is the rules of the detail.
 func (a *app) rulesOf(l look.Look, code string) {
-	data := a.saved.Get()
+	data := a.layout.Get()
 	divider()
 	ui.Column().Style(s.Padding(10, 0), s.Gap(6)).Children(func() {
 		rules := data.Alerts.Rules[code]

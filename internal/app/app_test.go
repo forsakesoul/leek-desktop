@@ -369,7 +369,7 @@ func TestImport(t *testing.T) {
 	}
 	a.edit.takeHeld.Set(true)
 	tt.Advance(time.Second)
-	tt.Click("Restore")
+	tt.Click("Import")
 	if !slices.Equal(a.data.Stocks, []string{"sh600000", "hk00001", "nf_IF0"}) || a.data.FundGroups[0].Name != "股票型基金" ||
 		len(a.data.Holdings) != 1 || a.data.Holdings["sh600000"].Quantity != 4321 {
 		t.Errorf("imported %+v", a.data.Data)

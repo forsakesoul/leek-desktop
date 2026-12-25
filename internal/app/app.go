@@ -75,6 +75,7 @@ type app struct {
 	// What the views show.
 	saved   *ui.Signal[store.Data] // a copy of data's
 	layout  *ui.Memo[store.Data]   // unnamed, changed only when it is
+	undo    *ui.Signal[*undone]    // nil but after a restore
 	prices  *ui.Signal[map[string]quote.Quote]
 	series  *ui.Signal[map[string]quote.Series]
 	rates   *ui.Signal[quote.Rates]
@@ -133,6 +134,7 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 	a := &app{
 		quotes: quotes, data: data, edit: newEditor(),
 		saved:        ui.NewSignalFunc(data.Clone(), nil),
+		undo:         ui.NewSignal[*undone](nil),
 		prices:       ui.NewSignalFunc(map[string]quote.Quote{}, nil),
 		series:       ui.NewSignalFunc(map[string]quote.Series{}, nil),
 		rates:        ui.NewSignalFunc(quote.Rates{}, nil),
@@ -367,6 +369,7 @@ func (a *app) restore() {
 	a.unsaved = false
 	a.problem.Set(nil)
 	a.saved.Set(a.data.Clone())
+	a.undo.Set(nil)
 	a.closeDetail()
 	a.applyMode()
 	a.applyLook()
@@ -562,6 +565,8 @@ func (a *app) applyLook() {
 		a.edit.note.Set(nil)
 		a.edit.importing.Set(false)
 		a.edit.plan.Set(nil)
+		a.edit.restoring.Set(false)
+		a.edit.backup.Set(nil)
 		a.edit.settings.Set(false)
 	}
 	a.edit.holding.Set(false)

@@ -69,7 +69,13 @@ type editor struct {
 	importing  *ui.Signal[bool] // the preview of a file to import is open
 	plan       *ui.Signal[*vscode.Plan]
 	importNote *ui.Signal[say] // why there is none
-	takeHeld   *ui.Signal[bool]
+
+	restoring   *ui.Signal[bool] // the preview of a backup is open
+	backup      *ui.Signal[*vscode.Backup]
+	restoreNote *ui.Signal[say] // why there is none, or it was not taken
+	backupNote  *ui.Signal[say] // why no backup was written
+	undoNote    *ui.Signal[say] // why a restore was not undone
+	takeHeld    *ui.Signal[bool]
 
 	ruling            *ui.Signal[bool] // the dialog of a new rule is open
 	ruled             string           // its code
@@ -114,7 +120,9 @@ func newEditor() editor {
 		prevKey: ui.NewSignal(ui.KeyShortcut{}), nextKey: ui.NewSignal(ui.KeyShortcut{}),
 		mode: ui.NewSignal(0), tones: ui.NewSignal(0), choosing: ui.NewSignal(false), quiet: ui.NewSignal(false), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
 		loginNote: ui.NewSignalFunc(say(nil), nil), updateNote: ui.NewSignalFunc(say(nil), nil),
-		logNote: ui.NewSignalFunc(say(nil), nil),
+		logNote:   ui.NewSignalFunc(say(nil), nil),
+		restoring: ui.NewSignal(false), backup: ui.NewSignalFunc((*vscode.Backup)(nil), nil),
+		restoreNote: ui.NewSignalFunc(say(nil), nil), backupNote: ui.NewSignalFunc(say(nil), nil), undoNote: ui.NewSignalFunc(say(nil), nil),
 	}
 }
 
@@ -133,6 +141,7 @@ func (a *app) save(edit func(*store.Data) error) bool {
 func (a *app) write() {
 	a.persist()
 	a.saved.Set(a.data.Clone())
+	a.expireUndo()
 	a.update()
 }
 
@@ -569,6 +578,7 @@ func (a *app) openSettings() {
 	e.loginNote.Set(nil)
 	e.updateNote.Set(nil)
 	e.logNote.Set(nil)
+	e.backupNote.Set(nil)
 	e.autoCheck.Set(!a.data.NoUpdateCheck)
 	e.settings.Set(true)
 }
@@ -774,6 +784,17 @@ func (a *app) settingsDialog(l look.Look) {
 					}
 				})
 				row(l.AlertRules(), "", func() { ui.Switch(e.alerting, "").Label(l.AlertRules()) })
+				heading(l.DataHeading())
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					ui.Button(l.ExportBackup()).Key("export-backup").OnClick(a.exportBackup).Style(small)
+					ui.Button(l.RestoreEntry()).Key("open-restore").OnClick(a.openRestore).Style(small)
+				})
+				ui.Text(l.BackupWarning()).Style(muted)
+				ui.Dynamic(func() {
+					if n := e.backupNote.Get(); n != nil {
+						ui.Text(n(l)).Style(muted)
+					}
+				})
 				ui.Row().Style(s.Gap(8)).Children(func() {
 					ui.Button(l.ImportEntry()).Key("open-import").OnClick(a.openImport).Style(small)
 					ui.Button(w.ExportLogs).Key("export-logs").OnClick(a.exportLogs).Style(small)
@@ -899,15 +920,12 @@ func (a *app) applyImport() {
 	if plan == nil {
 		return
 	}
-	if err := a.data.Keep(); err != nil {
+	err := a.replace("import", func(d *store.Data) { plan.Apply(d, e.takeHeld.Peek()) })
+	if err != nil {
 		e.importNote.Set(func(l look.Look) string { return l.NotSaved(err) })
 		return
 	}
 	e.importing.Set(false)
-	e.filter.Set("all")
-	clear(a.abbrTried)
-	a.change(func(d *store.Data) error { plan.Apply(d, e.takeHeld.Peek()); return nil })
-	a.closeDetail()
 }
 
 func (a *app) importDialog(l look.Look) {
@@ -1644,6 +1662,7 @@ func (a *app) mainView() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					// Above both panes: whichever is put away, these are seen.
 					a.hint(l)
+					a.undoBanner(l)
 					a.problemBanner(l)
 					ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 						ui.DynamicOn(func() bool { return show.Get().list }, func(on bool) {
@@ -1665,6 +1684,7 @@ func (a *app) mainView() {
 		ui.DynamicOn(func() look.Look { return a.viewLook(c) }, func(l look.Look) {
 			a.dialogs(l)
 			a.importDialog(l)
+			a.restoreDialog(l)
 		})
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyW, func() {

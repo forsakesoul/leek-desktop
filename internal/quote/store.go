@@ -181,6 +181,16 @@ func (s *Store) Snapshot(codes []string) []Quote {
 	return out
 }
 
+// Forget drops what is known of codes. A code listed again after a while
+// would be seen at its old price first, and the next one taken for a move.
+func (s *Store) Forget(codes []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range codes {
+		delete(s.quotes, c)
+	}
+}
+
 // Loaded reports whether every group of codes has had an answer.
 func (s *Store) Loaded(codes []string) bool {
 	s.mu.Lock()

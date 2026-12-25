@@ -10,13 +10,13 @@ import (
 // What the import dialog says. Veiled it restores a config, and names no
 // file, program or code.
 
-func (l Look) ImportEntry() string { return l.pick("从 VS Code 导入…", "Restore config…") }
+func (l Look) ImportEntry() string { return l.pick("从 VS Code 导入…", "Import config…") }
 
-func (l Look) ImportTitle() string { return l.pick("从 VS Code 导入", "Restore config") }
+func (l Look) ImportTitle() string { return l.pick("从 VS Code 导入", "Import config") }
 
 func (l Look) ChooseFile() string { return l.pick("选择其他文件…", "Choose file…") }
 
-func (l Look) ImportNow() string { return l.pick("导入", "Restore") }
+func (l Look) ImportNow() string { return l.pick("导入", "Import") }
 
 func (l Look) TakeHoldings() string { return l.pick("同时导入持仓", "Include capacity settings") }
 

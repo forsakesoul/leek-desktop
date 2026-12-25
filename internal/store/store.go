@@ -253,21 +253,7 @@ func (s *Store) Save() error {
 	return s.write("data.json", b)
 }
 
-func (s *Store) write(name string, b []byte) error {
-	f, err := os.CreateTemp(s.dir, name+".*.tmp") // made with 0600
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name()) // gone already once renamed
-	_, err = f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), s.path(name))
-}
+func (s *Store) write(name string, b []byte) error { return WriteFile(s.path(name), b) }
 
 // SinaDown is whether Sina was unreachable last time. It has its own file
 // so that a flaky network does not keep rewriting the data.
@@ -334,19 +320,6 @@ func (d *Data) drop(code string) {
 		delete(d.Alerts.Rules, code)
 		d.Panel = slices.DeleteFunc(d.Panel, func(c string) bool { return c == code })
 	}
-}
-
-// Keep copies the data file aside under a name of its own, before all of it
-// is replaced: .bak is gone with the next change.
-func (s *Store) Keep() error {
-	b, err := os.ReadFile(s.path("data.json"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return s.write("data.json.before-import-"+time.Now().Format("20060102-150405"), b)
 }
 
 // ReadCache reads into v what WriteCache kept under name. Losing it costs a

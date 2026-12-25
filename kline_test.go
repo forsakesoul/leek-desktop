@@ -375,3 +375,32 @@ func TestTheSliderOutlastsTheChartChanging(t *testing.T) {
 	}
 	tt.Release(at(.3))
 }
+
+// A reading of candles stays on its day as quotes and candles arrive.
+func TestACandleReadingOutlastsARefresh(t *testing.T) {
+	a, _, wait := charting(t)
+	tt := ui.NewTester(a.mainView, 980, 700)
+	if err := tt.Click("Daily"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	wait()
+	tt.Advance(time.Second)
+	a.onMain = func(func()) {}
+	n, ok := tt.AccessByRole(ui.RoleButton, "Add alert rule")
+	if !ok {
+		t.Fatal(tt.Texts())
+	}
+	for y := n.Bounds.Y - 40; a.edit.hover.Peek() < 0 && y > n.Bounds.Y-200; y -= 20 {
+		tt.MoveTo(ui.Point{X: n.Bounds.X + 30, Y: y})
+		tt.Frame()
+	}
+	at := a.edit.hover.Peek()
+	if at < 0 {
+		t.Fatalf("no reading: %q", tt.Texts())
+	}
+	tickPrices(a)
+	tt.Frame()
+	if got := a.edit.hover.Peek(); got != at {
+		t.Errorf("reading %d, was %d", got, at)
+	}
+}

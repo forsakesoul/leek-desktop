@@ -369,6 +369,12 @@ func (a *app) holdingOf(l look.Look, code string) {
 		label := w.AddHolding
 		if held {
 			label = w.EditHolding
+		}
+		// The sums move with prices and rates; the button stays.
+		ui.Dynamic(func() {
+			if !held {
+				return
+			}
 			it := a.summary().Items[code]
 			line := func(name, value string, tone look.Tone) {
 				ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
@@ -388,7 +394,7 @@ func (a *app) holdingOf(l look.Look, code string) {
 			if basis := l.Basis(it); basis != "" {
 				ui.Text(basis).Style(muted)
 			}
-		}
+		})
 		ui.Row().Children(func() {
 			ui.Button(label).Key("holding").OnClick(func() { a.editHolding(code) }).Style(small)
 		})
@@ -1115,8 +1121,10 @@ func (a *app) detailCode(data store.Data, filter, selected string) string {
 
 func (a *app) detail(l look.Look, filter string, width float32) {
 	w := l.Words()
+	// A click is lost, and the focus with it, on a button made anew between
+	// press and release: only what shows the quote is made again with it.
 	ui.Dynamic(func() {
-		data, prices := a.saved.Get(), a.prices.Get()
+		data := a.saved.Get()
 		code := a.detailCode(data, filter, a.edit.selected.Get())
 		if code == "" {
 			return
@@ -1126,15 +1134,21 @@ func (a *app) detail(l look.Look, filter string, width float32) {
 			period = a.edit.period.Get()
 		}
 		a.wantCandles(code, period)
-		q := quoteOf(prices, code)
-		r := l.Row(q, data.Aliases[code])
-		ui.Text(r.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), oneRow)
-		if !l.Veiled {
-			ui.Text(code).Style(muted)
+		quoted := func(fn func(q quote.Quote, r look.Row)) {
+			ui.Dynamic(func() {
+				q := quoteOf(a.prices.Get(), code)
+				fn(q, l.Row(q, data.Aliases[code]))
+			})
 		}
-		ui.Text(r.Status).Style(muted, digits)
-		ui.Text(r.Price).Style(s.FontSize(26), s.FontWeight(s.Semibold), s.Margin(8, 0, 0), digits)
-		ui.Text(r.Delta).Style(digits, s.TextColor(toned(r.Tone)))
+		quoted(func(_ quote.Quote, r look.Row) {
+			ui.Text(r.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), oneRow)
+			if !l.Veiled {
+				ui.Text(code).Style(muted)
+			}
+			ui.Text(r.Status).Style(muted, digits)
+			ui.Text(r.Price).Style(s.FontSize(26), s.FontWeight(s.Semibold), s.Margin(8, 0, 0), digits)
+			ui.Text(r.Delta).Style(digits, s.TextColor(toned(r.Tone)))
+		})
 		// Under the price and to the right, where it stays as the detail widens.
 		if quote.HasCandles(code) {
 			ui.Row().Style(s.Justify(s.End), s.Margin(6, 0, 0), s.Shrink(0)).Children(func() {
@@ -1142,32 +1156,36 @@ func (a *app) detail(l look.Look, filter string, width float32) {
 			})
 		}
 		ui.Column().Style(s.Margin(12, 0), s.Gap(4)).Children(func() {
-			if period != live {
-				a.drawn.Get()
-				a.candleChart(l, code, q, period, width)
-			} else if series := a.series.Get()[code]; len(series.Prices) > 1 {
-				bigChart(l, series, q.Decimals, r.Line, a.edit.hover)
-			} else {
-				ui.Text(w.NoSeries).Style(muted)
-			}
+			quoted(func(q quote.Quote, r look.Row) {
+				if period != live {
+					a.drawn.Get()
+					a.candleChart(l, code, q, period, width)
+				} else if series := a.series.Get()[code]; len(series.Prices) > 1 {
+					bigChart(l, series, q.Decimals, r.Line, a.edit.hover)
+				} else {
+					ui.Text(w.NoSeries).Style(muted)
+				}
+			})
 		})
 		if period == live { // a candle chart reads these out itself
 			divider()
 			ui.Column().Style(s.Padding(10, 0), s.Gap(6)).Children(func() {
-				stat := func(label string, v float64) {
-					if v <= 0 {
-						return
+				quoted(func(q quote.Quote, _ look.Row) {
+					stat := func(label string, v float64) {
+						if v <= 0 {
+							return
+						}
+						ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
+							ui.Text(label).Style(s.TextColor(s.Palette.TextMuted))
+							ui.Text(l.Value(v, q.Decimals)).Style(digits)
+						})
 					}
-					ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
-						ui.Text(label).Style(s.TextColor(s.Palette.TextMuted))
-						ui.Text(l.Value(v, q.Decimals)).Style(digits)
-					})
-				}
-				stat(w.Open, q.Open)
-				stat(w.High, q.High)
-				stat(w.Low, q.Low)
-				stat(w.Prev, q.DayClose)
-				stat(w.Nav, q.Nav)
+					stat(w.Open, q.Open)
+					stat(w.High, q.High)
+					stat(w.Low, q.Low)
+					stat(w.Prev, q.DayClose)
+					stat(w.Nav, q.Nav)
+				})
 			})
 		}
 		a.holdingOf(l, code)

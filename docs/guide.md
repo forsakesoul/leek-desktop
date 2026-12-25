@@ -62,6 +62,7 @@ A 股、港股用拼音缩写（如 `core/gzmt`）；美股、基金、期货和
 - Windows 要把 `Pulse` 文件夹解压到固定位置，且这个文件夹和它的上一级都可写。
 - 默认每天自动检查一次，可在设置里关掉“自动检查更新”。检查和下载会访问 GitHub。
 - 新版启动失败时，再打开一次会退回上一版。
+- 点“重启”后几秒没出现，再打开一次就好，新版已经装好。
 
 ## 菜单栏
 
@@ -84,6 +85,8 @@ A 股、港股用拼音缩写（如 `core/gzmt`）；美股、基金、期货和
 ## 数据与卸载
 
 数据在 `~/Library/Application Support/pulse/`（`data.json`、备份、汇率和分时缓存、浮窗位置 `float.json`）。`-data <目录>` 可换一处。
+
+日志在 `~/Library/Logs/Probelet`（从 0.0.3 及更早升上来的还有 `~/Library/Logs/Pulse`），Windows 上在 `%APPDATA%\Probelet\logs`。
 
 卸载：从菜单栏退出，删掉 `Pulse.app`；不想保留数据再删上面的目录。通知权限的条目在“系统设置 → 通知”里。如果下载更新时退出过应用，`/Applications` 里可能留下隐藏目录 `.Pulse.app.update-*`，可以直接删掉（访达里按 ⌘⇧. 显示隐藏项）。
 

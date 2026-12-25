@@ -70,11 +70,15 @@ download_name() {
 	esac
 }
 
-mounted=
+mounted= attached=
 unmount() {
-	# Noted before it is mounted: there may be nothing there yet.
-	[ -z "$mounted" ] || hdiutil detach -quiet "$mounted" 2>/dev/null || hdiutil detach -quiet -force "$mounted" 2>/dev/null || true
-	mounted=
+	# mounted is noted before it is: there may be nothing there yet, and
+	# then a failure says nothing.
+	if [ -n "$mounted" ] && ! hdiutil detach -quiet "$mounted" 2>/dev/null &&
+		! hdiutil detach -quiet -force "$mounted" 2>/dev/null && [ -n "$attached" ]; then
+		echo "release: warning: still mounted at $mounted" >&2
+	fi
+	mounted= attached=
 }
 trap unmount EXIT
 
@@ -125,6 +129,7 @@ for target in $targets; do
 	darwin-*)
 		mounted=$check
 		hdiutil attach -quiet -readonly -nobrowse -mountpoint "$check" "$download" || die "$target: cannot mount the image"
+		attached=1
 		app=$check/Pulse.app
 		diff -r "$from/Pulse.app" "$app" || die "$target: the image differs from the archive"
 		[ "$(readlink "$check/Applications")" = /Applications ] || die "$target: no way to Applications"

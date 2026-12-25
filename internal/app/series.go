@@ -197,6 +197,10 @@ func (a *app) factsDue(code string, now time.Time) bool {
 	if !asked {
 		return true
 	}
+	// What was never answered is not settled by the close.
+	if _, had := a.edit.facts.got.Peek()[code]; !had {
+		return now.Sub(at) >= factsEvery
+	}
 	traded := a.prices.Peek()[code].Time
 	return now.Sub(at) >= factsEvery && (!quote.Closed(code, now, traded) || at.Before(traded))
 }

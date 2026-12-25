@@ -329,10 +329,13 @@ func lotOf(code string) float64 {
 }
 
 // indexLot turns the volume of a quote into shares: of the Shanghai indices
-// both sources give lots.
+// both sources give lots. Of a Hong Kong index what is given is money: none.
 func indexLot(code string) float64 {
-	if strings.HasPrefix(code, "sh000") {
+	switch {
+	case strings.HasPrefix(code, "sh000"):
 		return 100
+	case strings.HasPrefix(code, "hk") && strings.Trim(code[2:], "0123456789") != "":
+		return 0
 	}
 	return 1
 }

@@ -202,7 +202,7 @@ func markNotes(l look.Look, marks []mark, room, period int, lo, hi float64, widt
 		return
 	}
 	height := float32(markRow)
-	if width <= detailWidth && marks[0].cost && room > 2 {
+	if width <= detailWidth && room >= 2 {
 		height = markRowsTwo
 	}
 	ui.Row().Style(s.GapX(12), s.GapY(3), s.Wrap(true), s.Height(height), s.Shrink(0), s.Margin(1, 0, 0), s.FontSize(11)).Children(func() {

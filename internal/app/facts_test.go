@@ -128,6 +128,9 @@ func TestWhenFactsAreAskedFor(t *testing.T) {
 	due("never asked", "sh600519", night, true)
 	due("a coin", "cc_btc", noon, false)
 	due("a fund", "110022", noon, false)
+	a.edit.facts.at["sh600519"] = night
+	due("closed, and never answered", "sh600519", night.Add(time.Minute), true)
+	a.edit.facts.got.Set(map[string]quote.Facts{"sh600519": {}})
 	a.edit.facts.at["sh600519"] = noon
 	due("within the minute", "sh600519", noon.Add(59*time.Second), false)
 	due("a minute on", "sh600519", noon.Add(time.Minute), true)

@@ -341,6 +341,10 @@ func (a *app) editHolding(code string) {
 // unless they started empty for being veiled.
 func (a *app) saveHolding() {
 	e := &a.edit
+	if e.holdingWay.Peek() == 1 && !a.addingTo() {
+		e.holding.Set(false) // what was to be added to is gone
+		return
+	}
 	if a.addingTo() {
 		// Of what is held now, not of what was as the dialog opened.
 		if h, ok := a.bigger(); ok {
@@ -396,7 +400,9 @@ func (a *app) holdingFields(l look.Look, held, adding bool) {
 	e, w := &a.edit, l.Words()
 	if held && !l.Veiled && !a.look().Veiled {
 		ui.Row().Children(func() {
-			ui.Segmented(e.holdingWay, l.HoldingWays()...).Label(l.HoldingWay())
+			ui.Segmented(e.holdingWay, l.HoldingWays()...).Label(l.HoldingWay()).OnChange(func() {
+				e.holdingNote.Set(nil) // it was of the other way
+			})
 		})
 	}
 	if !adding {
@@ -417,7 +423,11 @@ func (a *app) holdingFields(l look.Look, held, adding bool) {
 			e.paid.Get()
 			is, ok := a.bigger()
 			if !ok {
-				ui.Text(l.AddHint()).Style(muted)
+				hint := l.AddHint()
+				if strings.TrimSpace(e.bought.Peek()) != "" && strings.TrimSpace(e.paid.Peek()) != "" {
+					hint = l.Error(store.ErrHolding)
+				}
+				ui.Text(hint).Style(muted)
 				return
 			}
 			was := a.data.Holdings[e.held]
@@ -1684,7 +1694,7 @@ func (a *app) dialogs(l look.Look) {
 		})
 	})
 	ui.Dialog(e.holding, func(panel ui.Element) {
-		panel.Label(w.Holding).Style(s.Width(300), s.Gap(10))
+		panel.Label(w.Holding).Style(s.Width(320), s.Gap(10))
 		ui.Text(l.Title(quoteOf(a.prices.Peek(), e.held), a.data.Aliases[e.held])).Style(s.FontWeight(s.Semibold))
 		ui.Dynamic(func() {
 			e.holdingWay.Get()
@@ -1977,8 +1987,8 @@ func (a *app) figures(l look.Look, code string, q quote.Quote) {
 		return
 	}
 	across := 2
-	// Eight figures before the point do not fit half the width.
-	if max(q.Open, q.High, q.Low, q.DayClose) >= 1e7 {
+	// Seven figures before the point do not fit half the width.
+	if max(q.Open, q.High, q.Low, q.DayClose) >= 1e6 {
 		across = 1
 	}
 	facts, had := a.edit.facts.got.Get()[code]

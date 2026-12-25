@@ -100,9 +100,9 @@ func parseCandles(symbol, period, body string) ([]Candle, error) {
 	_ = json.Unmarshal(raw, &rows) // anything else is no candles
 	var out []Candle
 	// Volumes of the mainland are in Tencent's lots, others in shares.
-	lot := 1.0
+	lot := indexLot(symbol)
 	if isAShare(symbol) {
-		lot = lotOf(symbol) * indexLot(symbol)
+		lot *= lotOf(symbol)
 	}
 	for _, row := range rows {
 		if c, ok := parseCandle(row); ok {

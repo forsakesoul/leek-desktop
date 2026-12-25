@@ -239,38 +239,53 @@ func TestTheNoteKeepsItsHeightAsThePriceMoves(t *testing.T) {
 	}
 }
 
-// With a cost and two alerts the narrow detail holds two rows open, however
-// many the price leaves to be named.
+// With two lines there could be, the narrow detail holds two rows open,
+// however many the price leaves to be named; with one, one.
 func TestTheNarrowNoteHasRoomForTwoRows(t *testing.T) {
-	below := func(rules ...store.Rule) float32 {
+	below := func(cost float64, note string, rules ...store.Rule) float32 {
 		a := newTestApp(t)
 		tt := ui.NewTester(a.mainView, wideW, 1000)
-		ruled(t, a, 1480, rules...)
+		ruled(t, a, cost, rules...)
 		tt.Advance(time.Second)
-		note, ok := tt.Find("成本 1,480 图外 ↓")
+		first, ok := tt.Find(note)
 		next, found := tt.Find(look.Look{}.Words().Open)
 		if !ok || !found {
 			t.Fatal(tt.Texts())
 		}
-		return next.Y - note.Y
+		return next.Y - first.Y
 	}
-	if one, two := below(price(1600)), below(price(1600), price(1700)); two-one != markRowsTwo-markRow {
-		t.Errorf("room below the note: %v with one alert, %v with two", one, two)
+	one := below(1480, "成本 1,480 图外 ↓")
+	two := below(1480, "成本 1,480 图外 ↓", price(1600))
+	three := below(1480, "成本 1,480 图外 ↓", price(1600), price(1700))
+	alerts := below(0, "提醒 1,400 图外 ↓", price(1400), price(1700))
+	if two-one != markRowsTwo-markRow || three != two || alerts != two {
+		t.Errorf("room below the note: %v of one line, %v of two, %v of three, %v of two alerts", one, two, three, alerts)
 	}
 }
 
-// Both rows lie within the room held for them.
+// Both rows lie within the room held for them, long numbers too.
 func TestTheSecondRowOfTheNoteFits(t *testing.T) {
-	a := newTestApp(t)
-	tt := ui.NewTester(a.mainView, wideW, 1000)
-	ruled(t, a, 1480, price(1600), price(1400))
-	tt.Advance(time.Second)
-	first, ok := tt.Find("成本 1,480 图外 ↓")
-	last, found := tt.Find("提醒 1,600 图外 ↑")
-	if !ok || !found || last.Y <= first.Y {
-		t.Fatal("not on two rows", first, last, tt.Texts())
-	}
-	if last.Y+last.H-first.Y > markRowsTwo {
-		t.Errorf("the rows take %v", last.Y+last.H-first.Y)
+	for _, c := range []struct {
+		cost        float64
+		rules       []store.Rule
+		first, last string
+	}{
+		{1480, []store.Rule{price(1600), price(1400)}, "成本 1,480 图外 ↓", "提醒 1,600 图外 ↑"},
+		{1496.6667, []store.Rule{price(1600.55)}, "成本 1,496.6667 图外 ↓", "提醒 1,600.55 图外 ↑"},
+		{0, []store.Rule{price(1400.55), price(21500.5)}, "提醒 1,400.55 图外 ↓", "提醒 21,500.5 图外 ↑"},
+	} {
+		a := newTestApp(t)
+		tt := ui.NewTester(a.mainView, wideW, 1000)
+		ruled(t, a, c.cost, c.rules...)
+		tt.Advance(time.Second)
+		first, ok := tt.Find(c.first)
+		last, found := tt.Find(c.last)
+		next, more := tt.Find(look.Look{}.Words().Open)
+		if !ok || !found || !more {
+			t.Fatal(c.first, tt.Texts())
+		}
+		if bottom := max(first.Y+first.H, last.Y+last.H); bottom-first.Y > markRowsTwo || bottom >= next.Y {
+			t.Errorf("%v: the rows take %v", c.first, bottom-first.Y)
+		}
 	}
 }

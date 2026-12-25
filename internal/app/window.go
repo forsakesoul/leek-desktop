@@ -346,13 +346,20 @@ func (a *app) summary() pnl.Summary {
 	return pnl.Compute(a.saved.Get().Holdings, a.prices.Get(), a.rates.Get(), time.Now())
 }
 
-// totals is the two sums, when there is anything held.
-func (a *app) totals(l look.Look) {
+// totals is the two sums, when there is anything held. Veiled it is a count of
+// what the filter chosen lists, under its name in the sidebar.
+func (a *app) totals(l look.Look, filter string) {
 	ui.Dynamic(func() {
 		if l.Veiled {
 			data := a.saved.Get()
+			name, count := l.Words().All, len(data.Codes())
+			if g, ok := group(filter, data); ok {
+				name, count = l.Group(g, data.FundGroups[g].Name), len(data.FundGroups[g].Codes)
+			} else if filter != "all" {
+				name, count = l.MarketName(filter), len(shown(data, filter))
+			}
 			ui.Row().Style(s.Padding(0, 18, 8)).Children(func() {
-				ui.Text(l.Words().All+" "+strconv.Itoa(len(data.Codes()))).Style(digits, s.FontWeight(s.Semibold))
+				ui.Text(name+" "+strconv.Itoa(count)).Style(digits, s.FontWeight(s.Semibold))
 			})
 			return
 		}
@@ -1690,7 +1697,7 @@ func (a *app) listPane(c *ui.Context, l look.Look, filter string, show func() pa
 			}
 			ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
 		})
-		a.totals(l)
+		a.totals(l, filter)
 		a.searchResults(l, filter)
 		a.list(l, filter, shape)
 		ui.Dynamic(func() {

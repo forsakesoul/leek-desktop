@@ -428,6 +428,18 @@ func TestAWrittenNameAndTheFilterShowAtOnce(t *testing.T) {
 	}
 }
 
+// Veiled the head of the list counts what the filter lists, under its name.
+func TestTheVeiledHeadFollowsTheFilter(t *testing.T) {
+	a, tt, _ := window(t, wideW)
+	for filter, head := range map[string]string{"all": "All services 8", "a": "core 3", "hk": "edge 1", "g0": "batch-1 1"} {
+		a.pickFilter(filter, true)
+		tt.Advance(time.Second)
+		if !tt.HasText(head) {
+			t.Errorf("%s: no %q in %q", filter, head, tt.Texts())
+		}
+	}
+}
+
 func TestAWrittenNameLeavesTheKeyboardWhereItWas(t *testing.T) {
 	a, tt, is := window(t, wideW)
 	write := func(name string) {

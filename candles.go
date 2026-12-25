@@ -1,0 +1,290 @@
+// The daily and weekly charts of the detail.
+package main
+
+import (
+	"math"
+	"strconv"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/chart"
+
+	"leek-desktop/internal/look"
+	"leek-desktop/internal/quote"
+)
+
+const (
+	candlesShown = 90
+	listRoom     = 300 // left to the list beside a chart
+	chartMax     = 520 // of the detail
+	axisRoom     = 44  // of the values beside the plot
+	chartHeight  = 240
+	labelApart   = 38 // between two months on the axis
+)
+
+var averages = [5]int{10, 20, 30, 60, 120}
+
+// The averages' colors, light and dark: apart from each other and from the
+// rise and fall of every theme.
+var averageColors = [2][5]s.Color{
+	{s.Hex("#652800"), s.Hex("#4779ea"), s.Hex("#d6559f"), s.Hex("#8c2c95"), s.Hex("#3c326e")},
+	{s.Hex("#906f23"), s.Hex("#8ec2fd"), s.Hex("#a55093"), s.Hex("#ab79f5"), s.Hex("#2a76c3")},
+}
+
+func averageColor(t *ui.Theme, i int) s.Color {
+	bg := t.Background
+	if int(bg.R)+int(bg.G)+int(bg.B) < 3*128 {
+		return averageColors[1][i]
+	}
+	return averageColors[0][i]
+}
+
+// chartWidth is the detail's while it shows a daily or weekly chart.
+func chartWidth(window float32) float32 {
+	return max(detailWidth, min(chartMax, window-sideWidth-listRoom))
+}
+
+func dayOf(c quote.Candle) time.Time {
+	t, _ := time.Parse("20060102", c.Day)
+	return t
+}
+
+// steps are round values within lo and hi, five at most, and the step.
+func steps(lo, hi float64) (out []float64, step float64) {
+	step = math.Pow(10, math.Floor(math.Log10((hi-lo)/5)))
+	for _, m := range []float64{1, 2, 5, 10} {
+		if (hi-lo)/(step*m) <= 5 {
+			step *= m
+			break
+		}
+	}
+	for v := math.Ceil(lo/step) * step; v <= hi && len(out) < 5; v += step {
+		out = append(out, v)
+	}
+	return out, step
+}
+
+// places is how many decimals tell steps of step apart.
+func places(step float64) int {
+	n := 0
+	for ; n < 4 && math.Abs(step*math.Pow10(n)-math.Round(step*math.Pow10(n))) > 1e-6; n++ {
+	}
+	return n
+}
+
+// candleChart draws what is had of code over period, in a detail width wide.
+func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, width float32) {
+	now := time.Now()
+	all := a.candlesOf(code, period, q, now)
+	set := (*a.kline.sets)[code]
+	f := set.Day
+	if period == weekly && len(set.Days) > 0 {
+		f = set.Week
+	}
+	var until time.Time
+	if now.Before(a.minutes.Until) {
+		until = a.minutes.Until.Local()
+	}
+	if len(all) < 2 {
+		text := l.HistoryWait(period == weekly, until, f.At.After(f.OK), !f.OK.IsZero())
+		if len(all) == 1 {
+			text = l.TooFew()
+		}
+		ui.Text(text).Style(muted)
+		return
+	}
+	// The averages are of everything, and the chart of the end of it.
+	from := max(0, len(all)-candlesShown)
+	shown := all[from:]
+	var means [5][]float64
+	lo, hi := math.Inf(1), math.Inf(-1)
+	see := func(v float64) {
+		if !math.IsNaN(v) {
+			lo, hi = min(lo, v), max(hi, v)
+		}
+	}
+	for _, c := range shown {
+		if l.Veiled {
+			see(c.Close)
+		} else {
+			see(c.High)
+			see(c.Low)
+		}
+	}
+	if !l.Veiled {
+		for i, n := range averages {
+			means[i] = quote.Average(all, n)[from:]
+			for _, v := range means[i] {
+				see(v)
+			}
+		}
+	}
+	pad := (hi - lo) * .03
+	if pad == 0 {
+		pad = 1
+	}
+	y := chart.NewLinear(lo-pad, hi+pad)
+	// A candle keeps its width however few there are.
+	xs := make([]float32, len(shown))
+	for i := range xs {
+		xs[i] = (float32(candlesShown-len(shown)+i) + .5) / candlesShown
+	}
+
+	before := func(i int) float64 {
+		if from+i == 0 {
+			return 0
+		}
+		return all[from+i-1].Close
+	}
+	describe := func(i int) string {
+		if i < 0 || i >= len(shown) {
+			return ""
+		}
+		c := shown[i]
+		move, _ := l.Move(c.Close, before(i))
+		return l.CandleDay(dayOf(c), period == weekly, false) + "  " + l.Figure(c.Close, q.Decimals) + "  " + move
+	}
+	// The reading is that under the pointer, or else of the latest.
+	ui.Dynamic(func() {
+		i := a.edit.hover.Get()
+		if i < 0 || i >= len(shown) {
+			i = len(shown) - 1
+		}
+		c := shown[i]
+		move, tone := l.Move(c.Close, before(i))
+		ui.Row().Style(s.Gap(8), s.Wrap(true), s.FontSize(11.5)).Children(func() {
+			ui.Text(l.CandleDay(dayOf(c), period == weekly, width < 480)).Style(muted, digits)
+			value := func(label string, v float64) {
+				ui.Row().Style(s.Gap(2)).Children(func() {
+					if label != "" {
+						ui.Text(label).Style(muted)
+					}
+					ui.Text(l.Figure(v, q.Decimals)).Style(digits, s.FontSize(11.5))
+				})
+			}
+			if l.Veiled {
+				value("", c.Close)
+			} else {
+				for n, v := range [4]float64{c.Open, c.High, c.Low, c.Close} {
+					value(look.OHLC[n], v)
+				}
+			}
+			ui.Text(move).Style(digits, s.FontSize(11.5), s.TextColor(toned(tone)))
+		})
+		if l.Veiled {
+			return
+		}
+		ui.Row().Style(s.Margin(4, 0, 0)).Children(func() {
+			for n := range averages {
+				value := "–"
+				if v := means[n][i]; !math.IsNaN(v) {
+					places := q.Decimals
+					if v >= 1000 {
+						places = 0
+					}
+					value = l.Figure(v, places)
+				}
+				ui.Row().Style(across, s.Gap(4), s.Grow(1), s.Width(0)).Children(func() {
+					ui.Box().Style(s.Width(8), s.Height(3), s.Shrink(0)).Draw(func(p *ui.Painter, r ui.Rect) {
+						p.Fill(r, averageColor(p.Theme(), n), 1.5)
+					})
+					ui.Text(strconv.Itoa(averages[n])+" "+value).Style(digits, s.FontSize(11), s.NoWrap(true))
+				})
+			}
+		})
+	})
+
+	values, step := steps(y.Lo, y.Hi)
+	var axes chart.Axes
+	axes.Gap = 6
+	for _, v := range values {
+		decimals := places(step)
+		if l.Veiled && v >= 1000 {
+			decimals = max(1, places(step/1000))
+		}
+		axes.Right = append(axes.Right, chart.Tick{At: y.At(v), Value: v, Label: l.Figure(v, decimals)})
+	}
+	// A month, or a quarter of weeks, each where it begins.
+	group := func(t time.Time) int {
+		if period == weekly {
+			return t.Year()*4 + int(t.Month()-1)/3
+		}
+		return t.Year()*12 + int(t.Month())
+	}
+	plot, last := width-36-axisRoom, float32(-labelApart)
+	for i := 1; i < len(shown); i++ {
+		t := dayOf(shown[i])
+		at := xs[i] * plot
+		if group(t) == group(dayOf(shown[i-1])) || at-last < labelApart || at < 16 || at > plot-14 {
+			continue
+		}
+		first := len(axes.Bottom) == 0 || t.Month() == time.January
+		axes.Bottom = append(axes.Bottom, chart.Tick{At: xs[i], Label: l.Month(t, first)})
+		last = at
+	}
+	axes.Label = func(_ chart.Side, t chart.Tick) {
+		ui.Text(t.Label).Style(muted, digits, s.FontSize(10.5), s.NoWrap(true))
+	}
+
+	chart.Plot(axes, func(area ui.Element) {
+		area.Draw(func(p *ui.Painter, r ui.Rect) {
+			t := p.Theme()
+			for _, tick := range axes.Right {
+				p.Line(r.X, chart.Y(r, tick.At), r.X+r.W, chart.Y(r, tick.At), 1, t.Border)
+			}
+			fractions := func(v []float64) []float32 {
+				out := make([]float32, len(v))
+				for i := range v {
+					if out[i] = float32(math.NaN()); !math.IsNaN(v[i]) {
+						out[i] = y.At(v[i])
+					}
+				}
+				return out
+			}
+			if l.Veiled {
+				// One line, as of anything measured over time.
+				closes := make([]float64, len(shown))
+				for i, c := range shown {
+					closes[i] = c.Close
+				}
+				ys := fractions(closes)
+				p.FillPath(chart.Area(r, xs, nil, ys, chart.CurveLinear), t.Accent.Alpha(.1))
+				p.StrokePath(chart.Line(r, xs, ys, chart.CurveLinear), 2, t.Accent)
+				return
+			}
+			body := max(1, r.W/candlesShown*.68)
+			for i, c := range shown {
+				x := chart.X(r, xs[i])
+				top, bottom := chart.Y(r, y.At(max(c.Open, c.Close))), chart.Y(r, y.At(min(c.Open, c.Close)))
+				high, low := chart.Y(r, y.At(c.High)), chart.Y(r, y.At(c.Low))
+				color := t.Danger
+				if c.Close < c.Open {
+					color = t.Success
+				}
+				p.Line(x, high, x, top, 1, color)
+				p.Line(x, bottom, x, low, 1, color)
+				box := ui.Rect{X: x - body/2, Y: top, W: body, H: max(1, bottom-top)}
+				// A rise is hollow, a fall filled: told apart without color.
+				if c.Close >= c.Open && box.H > 2 {
+					p.Border(box, color, 1, 0)
+				} else {
+					p.Fill(box, color, 0)
+				}
+			}
+			for n := range averages {
+				p.StrokePath(chart.Line(r, xs, fractions(means[n]), chart.CurveLinear), 1.3, averageColor(t, n))
+			}
+		})
+		chart.Select(area, chart.Selection{Index: a.edit.hover, Xs: func() []float32 { return xs }, Label: l.Words().Chart, Describe: describe})
+		ui.Dynamic(func() {
+			if i := a.edit.hover.Get(); i >= 0 && i < len(shown) {
+				chart.RuleX(xs[i], 1).Style(s.Background(s.Palette.TextMuted))
+			}
+		})
+	}).Label(l.Words().Chart).Style(s.Height(chartHeight), s.Shrink(0))
+	// Where the chart stops short of the quote, say so.
+	if last := all[len(all)-1]; !q.Time.IsZero() && last.Day < tradingDay(code, q.Time) {
+		ui.Text(l.UpTo(dayOf(last))).Style(muted)
+	}
+}

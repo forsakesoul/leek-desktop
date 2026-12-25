@@ -36,6 +36,7 @@ type editor struct {
 	filter   *ui.Signal[string] // "all", one of look.Markets, or "g0", "g1"…
 	selected *ui.Signal[string]
 	hover    *ui.Signal[int] // the point of the chart under the pointer
+	period   *ui.Signal[int] // live, daily or weekly
 	note     *ui.Signal[say] // why the last action did nothing
 
 	query   *ui.Signal[string]
@@ -85,7 +86,7 @@ type editor struct {
 
 func newEditor() editor {
 	return editor{
-		filter: ui.NewSignal("all"), selected: ui.NewSignal(""), hover: ui.NewSignal(-1),
+		filter: ui.NewSignal("all"), selected: ui.NewSignal(""), hover: ui.NewSignal(-1), period: ui.NewSignal(live),
 		note: ui.NewSignalFunc(say(nil), nil), query: ui.NewSignal(""),
 		matches: ui.NewSignalFunc([]quote.Match(nil), nil), fund: ui.NewSignal(quote.Match{}),
 		importing: ui.NewSignal(false), plan: ui.NewSignalFunc((*vscode.Plan)(nil), nil),
@@ -989,18 +990,19 @@ type item struct {
 	Pinned bool
 	Points int
 	Last   float64
+	Narrow bool   // beside a chart, which takes the room of two columns
 	Gain   string // of today, for a holding
 	Tone   look.Tone
 	Owned  bool // anything is, which gives every row the column
 }
 
-func (a *app) items(l look.Look, filter string) func() []item {
+func (a *app) items(l look.Look, filter string, narrow bool) func() []item {
 	return func() []item {
 		data, prices, series := a.saved.Get(), a.prices.Get(), a.series.Get()
 		sum := a.summary()
 		var out []item
 		for _, c := range shown(data, filter) {
-			it := item{Code: c, Row: l.Row(quoteOf(prices, c), data.Aliases[c]), Pinned: c == data.MenuBar, Owned: !l.Veiled && len(data.Holdings) > 0}
+			it := item{Code: c, Row: l.Row(quoteOf(prices, c), data.Aliases[c]), Pinned: c == data.MenuBar, Owned: !l.Veiled && len(data.Holdings) > 0, Narrow: narrow}
 			if p := series[c].Prices; len(p) > 0 {
 				it.Points, it.Last = len(p), p[len(p)-1]
 			}
@@ -1017,7 +1019,9 @@ func (a *app) items(l look.Look, filter string) func() []item {
 func (a *app) columns(name, trend, price, change, gain func()) {
 	ui.Row().Style(across, s.Padding(0, 18)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(name)
-		ui.Row().Style(s.Width(84), s.Shrink(0)).Children(trend)
+		if trend != nil {
+			ui.Row().Style(s.Width(84), s.Shrink(0)).Children(trend)
+		}
 		ui.Row().Style(s.Width(92), s.Shrink(0), s.Justify(s.End)).Children(price)
 		ui.Row().Style(s.Width(64), s.Shrink(0), s.Justify(s.End)).Children(change)
 		if gain != nil {
@@ -1026,7 +1030,7 @@ func (a *app) columns(name, trend, price, change, gain func()) {
 	})
 }
 
-func (a *app) list(l look.Look, filter string) {
+func (a *app) list(l look.Look, filter string, narrow bool) {
 	w := l.Words()
 	head := func(text string) func() {
 		return func() { ui.Text(text).Style(muted) }
@@ -1034,10 +1038,14 @@ func (a *app) list(l look.Look, filter string) {
 	ui.Column().Style(s.Padding(5, 0)).Children(func() {
 		ui.Dynamic(func() {
 			var gain func()
-			if !l.Veiled && len(a.saved.Get().Holdings) > 0 {
+			if !narrow && !l.Veiled && len(a.saved.Get().Holdings) > 0 {
 				gain = head(w.Today)
 			}
-			a.columns(head(w.Name), head(w.Trend), head(w.Price), head(w.Change), gain)
+			trend := head(w.Trend)
+			if narrow {
+				trend = nil
+			}
+			a.columns(head(w.Name), trend, head(w.Price), head(w.Change), gain)
 		})
 	})
 	divider()
@@ -1046,7 +1054,7 @@ func (a *app) list(l look.Look, filter string) {
 			ui.Text(w.Empty).Style(muted, s.Padding(18))
 		}
 	})
-	ui.List(a.items(l, filter), func(it item) string { return it.Code }, func(it item, r ui.ListRow) {
+	ui.List(a.items(l, filter, narrow), func(it item) string { return it.Code }, func(it item, r ui.ListRow) {
 		r.Element().ContextMenu(func(m *ui.Menu) {
 			i := slices.Index(shown(a.data.Data, filter), it.Code)
 			m.Item(w.Pin).Disabled(it.Pinned).OnClick(func() { a.pin(it.Code) })
@@ -1057,16 +1065,18 @@ func (a *app) list(l look.Look, filter string) {
 			m.Item(w.Remove).OnClick(func() { a.remove(filter, it.Code) })
 		})
 		var gain func()
-		if it.Owned {
+		if it.Owned && !it.Narrow {
 			gain = func() { ui.Text(it.Gain).Style(digits, s.NoWrap(true), s.TextColor(toned(it.Tone))) }
+		}
+		var trend func()
+		if !it.Narrow {
+			trend = func() { spark(a.series.Peek()[it.Code], it.Row.Line, 84) }
 		}
 		ui.Column().Style(s.Padding(7, 0)).Children(func() {
 			a.columns(func() {
 				ui.Text(it.Row.Name).Style(oneRow, s.FontWeight(s.Medium))
 				ui.Text(it.Row.Sub).Style(oneRow, muted)
-			}, func() {
-				spark(a.series.Peek()[it.Code], it.Row.Line, 84)
-			}, func() {
+			}, trend, func() {
 				ui.Text(it.Row.Price).Style(digits, s.NoWrap(true))
 			}, func() {
 				ui.Text(it.Row.Change).Style(digits, s.NoWrap(true), s.TextColor(toned(it.Row.Tone)))
@@ -1078,18 +1088,32 @@ func (a *app) list(l look.Look, filter string) {
 		Label(w.List).Style(s.Grow(1), s.MinHeight(0))
 }
 
-func (a *app) detail(l look.Look, filter string) {
+// detailCode is what the detail is of: the row selected if the filter shows
+// it, or else the first; "" for an empty list.
+func (a *app) detailCode(data store.Data, filter, selected string) string {
+	codes := shown(data, filter)
+	switch {
+	case slices.Contains(codes, selected):
+		return selected
+	case len(codes) == 0:
+		return ""
+	}
+	return codes[0]
+}
+
+func (a *app) detail(l look.Look, filter string, width float32) {
 	w := l.Words()
 	ui.Dynamic(func() {
 		data, prices := a.saved.Get(), a.prices.Get()
-		codes := shown(data, filter)
-		code := a.edit.selected.Get()
-		if !slices.Contains(codes, code) {
-			if len(codes) == 0 {
-				return
-			}
-			code = codes[0]
+		code := a.detailCode(data, filter, a.edit.selected.Get())
+		if code == "" {
+			return
 		}
+		period := live
+		if quote.HasCandles(code) {
+			period = a.edit.period.Get()
+		}
+		a.wantCandles(code, period)
 		q := quoteOf(prices, code)
 		r := l.Row(q, data.Aliases[code])
 		ui.Text(r.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), oneRow)
@@ -1099,30 +1123,41 @@ func (a *app) detail(l look.Look, filter string) {
 		ui.Text(r.Status).Style(muted, digits)
 		ui.Text(r.Price).Style(s.FontSize(26), s.FontWeight(s.Semibold), s.Margin(8, 0, 0), digits)
 		ui.Text(r.Delta).Style(digits, s.TextColor(toned(r.Tone)))
+		// Under the price and to the right, where it stays as the detail widens.
+		if quote.HasCandles(code) {
+			ui.Row().Style(s.Justify(s.End), s.Margin(6, 0, 0), s.Shrink(0)).Children(func() {
+				ui.Segmented(a.edit.period, l.Periods()...).Label(l.Period())
+			})
+		}
 		ui.Column().Style(s.Margin(12, 0), s.Gap(4)).Children(func() {
-			if series := a.series.Get()[code]; len(series.Prices) > 1 {
+			if period != live {
+				a.drawn.Get()
+				a.candleChart(l, code, q, period, width)
+			} else if series := a.series.Get()[code]; len(series.Prices) > 1 {
 				bigChart(l, series, q.Decimals, r.Line, a.edit.hover)
 			} else {
 				ui.Text(w.NoSeries).Style(muted)
 			}
 		})
-		divider()
-		ui.Column().Style(s.Padding(10, 0), s.Gap(6)).Children(func() {
-			stat := func(label string, v float64) {
-				if v <= 0 {
-					return
+		if period == live { // a candle chart reads these out itself
+			divider()
+			ui.Column().Style(s.Padding(10, 0), s.Gap(6)).Children(func() {
+				stat := func(label string, v float64) {
+					if v <= 0 {
+						return
+					}
+					ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
+						ui.Text(label).Style(s.TextColor(s.Palette.TextMuted))
+						ui.Text(l.Value(v, q.Decimals)).Style(digits)
+					})
 				}
-				ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
-					ui.Text(label).Style(s.TextColor(s.Palette.TextMuted))
-					ui.Text(l.Value(v, q.Decimals)).Style(digits)
-				})
-			}
-			stat(w.Open, q.Open)
-			stat(w.High, q.High)
-			stat(w.Low, q.Low)
-			stat(w.Prev, q.DayClose)
-			stat(w.Nav, q.Nav)
-		})
+				stat(w.Open, q.Open)
+				stat(w.High, q.High)
+				stat(w.Low, q.Low)
+				stat(w.Prev, q.DayClose)
+				stat(w.Nav, q.Nav)
+			})
+		}
 		a.holdingOf(l, code)
 		a.rulesOf(l, code)
 		if a.guided(l) {
@@ -1248,6 +1283,10 @@ func (a *app) mainView() {
 				filter = "all"
 			}
 			wide := c.Size().Get().Width >= wideEnough
+			side, narrow := float32(detailWidth), false
+			if wide && e.period.Get() != live && quote.HasCandles(a.detailCode(data, filter, e.selected.Get())) {
+				side, narrow = chartWidth(c.Size().Get().Width), true
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 				a.sidebar(c, l, data, filter)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -1260,12 +1299,12 @@ func (a *app) mainView() {
 					a.totals(l)
 					a.problemBanner(l)
 					a.searchResults(l, filter)
-					a.list(l, filter)
+					a.list(l, filter, narrow)
 				})
 				if wide {
 					ui.Box().Style(s.Width(1), s.Background(colorLine), s.Shrink(0))
-					ui.ScrollView().Label(w.Detail).Style(s.Width(detailWidth), s.Shrink(0), s.Padding(18)).Children(func() {
-						a.detail(l, filter)
+					ui.ScrollView().Label(w.Detail).Style(s.Width(side), s.Shrink(0), s.Padding(18)).Children(func() {
+						a.detail(l, filter, side)
 					})
 				}
 			})

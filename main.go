@@ -98,6 +98,10 @@ type app struct {
 	slot      chan struct{} // one request for a series at a time
 	abbrTried map[string]bool
 
+	kline klines
+	drawn *ui.Signal[int] // of the candles taken in
+	shows func() bool     // there is a chart to ask for
+
 	settingsPath string // VS Code's, to import from
 	picking      bool   // the system's file dialog is up
 	unsaved      bool   // the data in memory is not the data on disk
@@ -124,6 +128,7 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 		taken:        ui.NewSignalFunc(say(nil), nil),
 		onMain:       mygo.RunOnMain,
 		settingsPath: vscode.DefaultPath(),
+		drawn:        ui.NewSignal(0),
 		fetching:     map[string]bool{}, slot: make(chan struct{}, 1), abbrTried: map[string]bool{},
 	}
 	if data.Broken != nil {
@@ -131,6 +136,8 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 	}
 	a.prices.Set(a.latest())
 	a.readMinutes()
+	a.readCandles()
+	a.shows = a.chartShown
 	var rates quote.Rates
 	if data.ReadCache(ratesFile, &rates) {
 		a.rates.Set(rates)
@@ -283,6 +290,7 @@ func (a *app) tick() {
 		a.release = nil
 	}
 	a.fetchSeries()
+	a.fetchCandles()
 	a.checkDue(time.Now())
 	a.timer.Reset(d)
 }
@@ -379,7 +387,11 @@ func (a *app) open() {
 			ContentProtection: !a.data.Unprotected,
 			Content:           ui.View(a.mainView),
 		})
-		a.window.OnClosed(func() { a.window = nil })
+		a.window.OnClosed(func() {
+			a.window = nil
+			a.kline.code, a.kline.period = "", live
+		})
+		a.edit.period.Set(live)
 	} else {
 		a.window.Restore()
 		a.window.Show()

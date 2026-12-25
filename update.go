@@ -250,7 +250,10 @@ func (a *app) restart() {
 	case a.edit.settings.Peek() && a.unapplied():
 		note = func(l look.Look) string { return l.DoneFirst() }
 	}
-	if note != nil || !a.flush() {
+	if note == nil && !a.flush() {
+		note = a.problem.Peek() // the settings cover the banner
+	}
+	if note != nil {
 		a.edit.updateNote.Set(note)
 		a.open()
 		a.wake()

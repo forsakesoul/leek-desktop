@@ -847,16 +847,17 @@ func (a *app) pickImport() {
 
 // exportLogs puts the logs in a file of the user's choosing.
 func (a *app) exportLogs() {
-	options := mygo.SaveDialogOptions{Parent: a.window, DefaultPath: "pulse-logs.txt"}
+	options := mygo.SaveDialogOptions{Parent: a.window, DefaultPath: "probelet-logs.txt"}
 	// As pickImport: the dialog waits for the main thread.
 	a.picking = true
+	dir, version := a.logDir, mygo.App.Version()
 	go func() {
 		path, err := askSave(options)
+		if err == nil && path != "" {
+			err = logs.Export(path, dir, version)
+		}
 		a.onMain(func() {
 			a.picking = false
-			if err == nil && path != "" {
-				err = logs.Export(path, a.logDir, mygo.App.Version())
-			}
 			a.edit.logNote.Set(nil)
 			if err != nil {
 				log.Print(err)
@@ -1124,8 +1125,12 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 	})
 	divider()
 	ui.Dynamic(func() {
-		if len(shown(a.saved.Get(), filter)) == 0 {
-			ui.Text(w.Empty).Style(muted, s.Padding(18))
+		switch {
+		case len(shown(a.saved.Get(), filter)) > 0:
+		case filter == "crypto" && !l.Veiled:
+			a.coinsToAdd(l)
+		default:
+			ui.Text(w.NoneYet).Style(muted, s.Padding(18))
 		}
 	})
 	// The rows are of codes alone, and only what is in them follows the
@@ -1143,7 +1148,13 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 			m.Separator()
 			m.Item(w.Remove).OnClick(func() { a.remove(filter, code) })
 		})
-		r.Element().OnClick(func() { a.tap(code) })
+		r.Element().Style(s.Hover(s.Background(colorSel))).OnClick(func() { a.tap(code) })
+		// The list marks a row as the press begins, clicked or not in the end.
+		r.Element().OnPress(func(down bool) {
+			if !down {
+				a.edit.selected.Set(a.edit.opened.Peek())
+			}
+		})
 		made := ui.NewMemo(func() item { return a.itemOf(l, code, shape()) })
 		ui.DynamicOn(made.Get, func(it item) {
 			var gain func()
@@ -1229,6 +1240,10 @@ func (a *app) tap(code string) {
 		a.openCode(code)
 	}
 }
+
+// justTapped is whether a click may still be the second of a double click on
+// a row, landing on what has taken the list's place.
+func (a *app) justTapped() bool { return a.now().Sub(a.edit.tappedAt) < doubleClick }
 
 // settle keeps the detail on something listed once the lists have changed. at
 // is where its code was.
@@ -1327,17 +1342,26 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 			})
 		})
 		if quote.HasMinutes(code) || quote.HasCandles(code) {
-			ui.Row().Style(s.Align(s.Center), s.Margin(6, 0, 0), s.Shrink(0)).Children(func() {
+			// Out by the padding of the button, or the periods do not fit.
+			ui.Row().Style(s.Align(s.Center), s.Margin(6, 0, 0, -5), s.Shrink(0)).Children(func() {
 				sign := "⌄ "
 				if data.NoChart {
 					sign = "› "
 				}
 				iconButton("chart", w.ChartRow, sign+w.ChartRow, func() {
+					if a.justTapped() {
+						return
+					}
 					a.save(func(d *store.Data) error { d.NoChart = !d.NoChart; return nil })
 				})
 				ui.Spacer()
 				if quote.HasCandles(code) && !data.NoChart {
-					ui.Segmented(a.edit.period, l.Periods()...).Label(l.Period())
+					chosen := period
+					ui.Segmented(a.edit.period, l.Periods()...).Label(l.Period()).OnChange(func() {
+						if a.justTapped() {
+							a.edit.period.Set(chosen)
+						}
+					})
 				}
 			})
 		}
@@ -1424,7 +1448,9 @@ func (a *app) coinsToAdd(l look.Look) {
 		if len(left) == 0 {
 			return
 		}
-		divider()
+		if len(shown(a.saved.Get(), "crypto")) > 0 {
+			divider()
+		}
 		ui.Column().Style(s.Padding(10, 18, 14), s.Gap(6), s.Shrink(0)).Children(func() {
 			ui.Text(l.Words().TapToAdd).Style(muted)
 			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
@@ -1667,9 +1693,11 @@ func (a *app) listPane(c *ui.Context, l look.Look, filter string, show func() pa
 		a.totals(l)
 		a.searchResults(l, filter)
 		a.list(l, filter, shape)
-		if filter == "crypto" && !l.Veiled {
-			a.coinsToAdd(l)
-		}
+		ui.Dynamic(func() {
+			if filter == "crypto" && !l.Veiled && len(shown(a.saved.Get(), filter)) > 0 {
+				a.coinsToAdd(l)
+			}
+		})
 	})
 }
 
@@ -1757,7 +1785,7 @@ func iconButton(key, label, text string, pick func()) {
 
 // windowMark is the little window beside what the panels show.
 func windowMark(label string) {
-	ui.Box().Label(label).Style(s.Width(11), s.Height(9), s.Shrink(0), s.Radius(2), s.BorderWidth(1.2), s.BorderColor(s.Palette.TextMuted)).Draw(func(p *ui.Painter, r ui.Rect) {
+	ui.Box().Label(label).Tooltip(label).Style(s.Width(11), s.Height(9), s.Shrink(0), s.Radius(2), s.BorderWidth(1.2), s.BorderColor(s.Palette.TextMuted)).Draw(func(p *ui.Painter, r ui.Rect) {
 		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 3}, p.Theme().TextMuted, 0)
 	})
 }

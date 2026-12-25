@@ -49,7 +49,13 @@ func (j *Judge) Check(quotes []quote.Quote, rules map[string][]store.Rule, now t
 			}
 			continue
 		}
-		last[q.Code] = q
+		kept := q
+		// A coin's day turns at midnight UTC, and the source may still give
+		// the old base for a while: the new day has not begun until it moves.
+		if seen && quote.IsCoin(q.Code) && day(q) != day(old) && base(q) == base(old) {
+			kept.Time = old.Time
+		}
+		last[q.Code] = kept
 		// US stocks and funds are measured differently by each source.
 		if !seen || old.Source != q.Source && differs(q.Code) {
 			continue
@@ -115,7 +121,7 @@ func percentBefore(old, q quote.Quote) (float64, bool) {
 		return old.Percent, true
 	}
 	if day(q) != day(old) {
-		return 0, true
+		return 0, !quote.IsCoin(q.Code) || changed
 	}
 	return old.Percent, !changed
 }

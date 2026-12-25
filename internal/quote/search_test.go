@@ -147,3 +147,17 @@ func TestClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestACoinGoesFirstOnlyWhenNamedInFull(t *testing.T) {
+	stocks := `v_hint="sh~600519~bite stock~btgf~GP-A"`
+	s := New(&http.Client{Transport: answer(func(string) string { return stocks })}, false, nil)
+	for query, first := range map[string]bool{"btc": true, "BTC": true, "比特币": true, "bitebi": true, "bit": false, "比特": false} {
+		got, err := s.Find(query)
+		if err != nil || len(got) != 2 {
+			t.Fatal(query, err, got)
+		}
+		if (got[0].Code == "cc_btc") != first {
+			t.Error(query, got)
+		}
+	}
+}

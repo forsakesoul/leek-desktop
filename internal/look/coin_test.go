@@ -27,7 +27,7 @@ func TestCoinsAreAMarket(t *testing.T) {
 		}
 		aliases[m.Code] = PickAlias(m.Code, aliases)
 		names = append(names, aliases[m.Code])
-		if got := plain.Found(m); got != m.Name+"  "+m.Code {
+		if got := plain.Found(m); got != m.Name+"  "+plain.Ticker(m.Code) {
 			t.Error(got)
 		}
 	}
@@ -46,5 +46,15 @@ func TestLongLatenciesReadInSeconds(t *testing.T) {
 	}
 	if got := (Look{}).Value(98432.1, 2); got != "98,432.10" {
 		t.Error(got)
+	}
+}
+
+func TestAVeiledChangeIsAPercentageAlone(t *testing.T) {
+	q := quote.Quote{Code: "sh600519", Price: 1531.44, PrevClose: 1526.75, Percent: 0.31, Decimals: 2}
+	if r := (Look{Veiled: true}).Row(q, ""); r.Delta != r.Change {
+		t.Error(r.Delta)
+	}
+	if r := (Look{}).Row(q, ""); r.Delta != "▲ +4.69  +0.31%" {
+		t.Error(r.Delta)
 	}
 }

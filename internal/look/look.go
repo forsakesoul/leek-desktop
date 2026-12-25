@@ -45,16 +45,16 @@ func (l Look) pick(plain, veiled string) string {
 
 // Words is every fixed string.
 type Words struct {
-	All, Stocks, Funds, NewGroup, Settings, Dashboard, Quit, Search, Empty string
-	Name, Trend, Price, Change, NoSeries, Chart                            string
-	Open, High, Low, Prev, Nav                                             string
-	Pin, Pinned, Rename, Remove, MoveUp, MoveDown, DeleteGroup             string
-	Cancel, Confirm, Save, Close, Done                                     string
-	Alias, AliasHint, GroupName, Sidebar, List, Detail, Categories         string
-	Appearance, Veiled, Real, Protect, HideKey, LookKey                    string
-	ToggleLook, HideAll, OpenPanel, NotFound                               string
-	Holding, Quantity, Cost, Worth, Today, TotalGain                       string
-	AddHolding, EditHolding, ClearHolding                                  string
+	All, Stocks, Funds, NewGroup, Settings, Dashboard, Quit, Search, Empty, NoneYet string
+	Name, Trend, Price, Change, NoSeries, Chart                                     string
+	Open, High, Low, Prev, Nav                                                      string
+	Pin, Pinned, Rename, Remove, MoveUp, MoveDown, DeleteGroup                      string
+	Cancel, Confirm, Save, Close, Done                                              string
+	Alias, AliasHint, GroupName, Sidebar, List, Detail, Categories                  string
+	Appearance, Veiled, Real, Protect, HideKey, LookKey                             string
+	ToggleLook, HideAll, OpenPanel, NotFound                                        string
+	Holding, Quantity, Cost, Worth, Today, TotalGain                                string
+	AddHolding, EditHolding, ClearHolding                                           string
 	// The settings and the floating panel.
 	LookSection, View, ColorMode, Auto, Light, Dark, Theme     string
 	Floating, KeepOnTop, KeepOnTopNote, Unpin                  string
@@ -75,7 +75,7 @@ type Words struct {
 
 var plainWords = Words{
 	All: "全部", Stocks: "市场", Funds: "基金", NewGroup: "新建分组", Settings: "设置", Dashboard: "打开主窗口", Quit: "退出",
-	Search: "搜索代码或名称", Empty: "列表为空",
+	Search: "搜索代码或名称", Empty: "列表为空", NoneYet: "还没有自选，在右上角搜索添加",
 	Name: "名称", Trend: "分时", Price: "最新价", Change: "涨跌幅", NoSeries: "暂无分时数据", Chart: "分时走势",
 	Open: "今开", High: "最高", Low: "最低", Prev: "昨收", Nav: "单位净值",
 	Pin: "放菜单栏", Pinned: "已在菜单栏", Rename: "改别名", Remove: "删除", MoveUp: "上移", MoveDown: "下移", DeleteGroup: "删除分组",
@@ -100,7 +100,7 @@ var plainWords = Words{
 
 var veiledWords = Words{
 	All: "All services", Stocks: "Clusters", Funds: "Jobs", NewGroup: "New job group", Settings: "Settings", Dashboard: "Dashboard", Quit: "Quit",
-	Search: "Add service…", Empty: "No services",
+	Search: "Add service…", Empty: "No services", NoneYet: "No services yet. Add one from the search at the top right.",
 	Name: "Service", Trend: "Trend", Price: "Latency", Change: "Change", NoSeries: "No samples", Chart: "Latency",
 	Open: "Start", High: "Peak", Low: "Floor", Prev: "Baseline", Nav: "Committed",
 	Pin: "Pin to menu bar", Pinned: "Pinned", Rename: "Rename", Remove: "Remove", MoveUp: "Move up", MoveDown: "Move down", DeleteGroup: "Delete group",
@@ -393,9 +393,10 @@ func (l Look) Row(q quote.Quote, alias string) Row {
 	r.Tone = l.tone(q.Percent)
 	r.Delta = r.Change
 	// A fund's percentage is not against the close its price is.
-	if q.PrevClose > 0 {
+	// A change of price has no unit to hide behind.
+	if q.PrevClose > 0 && !l.Veiled {
 		r.Delta = signed(q.Price-q.PrevClose, q.Decimals) + "  " + r.Change
-		if !l.Veiled && q.Percent != 0 {
+		if q.Percent != 0 {
 			r.Delta = map[bool]string{true: "▲ ", false: "▼ "}[q.Percent > 0] + r.Delta
 		}
 	}
@@ -470,6 +471,9 @@ func (l Look) AddTo(group string) string {
 func (l Look) Found(m quote.Match) string {
 	if l.Veiled {
 		return found(m.Code, m.Abbr)
+	}
+	if quote.IsCoin(m.Code) {
+		return m.Name + "  " + l.Ticker(m.Code)
 	}
 	return m.Name + "  " + m.Code
 }

@@ -61,6 +61,14 @@ func Coins() []Match {
 	return out
 }
 
+// coinNamed is whether query is the whole of a coin's ticker, Chinese name or
+// pinyin, or its code.
+func coinNamed(code, query string) bool {
+	c, ok := coinOf(code)
+	q := strings.ToLower(strings.TrimSpace(query))
+	return ok && (q == c.code || q == c.code[3:] || q == c.name || q == c.pinyin)
+}
+
 // FindCoins is those query names, by symbol, Chinese name or pinyin, with no
 // request made. Matches carry no abbreviation: it would give a coin away.
 func FindCoins(query string) []Match {

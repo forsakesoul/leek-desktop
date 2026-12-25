@@ -1,6 +1,7 @@
 package alert
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,5 +107,22 @@ func TestQuietTimeIsWallClock(t *testing.T) {
 		if strings.Contains(at.String(), "m=") {
 			t.Errorf("kept the monotonic reading: %v", at)
 		}
+	}
+}
+
+func TestACoinsDayTurnsWithItsBase(t *testing.T) {
+	quoted := func(at time.Time, price, prev float64) quote.Quote {
+		return quote.Quote{Code: "cc_btc", Price: price, PrevClose: prev, Percent: (price - prev) / prev * 100, Time: at, Source: quote.Sina}
+	}
+	eve := time.Date(2026, 12, 24, 15, 59, 0, 0, time.UTC) // 23:59 in China
+	turn := eve.Add(8*time.Hour + time.Minute)             // 00:00 UTC
+	rules := []store.Rule{{Change: true, Target: 5}, {Target: 200}}
+	got := run("cc_btc", rules,
+		quoted(eve, 106, 100),
+		quoted(turn, 107, 100), // still against the day before
+		quoted(turn.Add(time.Minute), 107, 100),
+		quoted(turn.Add(2*time.Minute), 113, 106))
+	if len(got[1]) != 0 || len(got[2]) != 0 || !slices.Equal(got[3], rules[:1]) {
+		t.Error(got)
 	}
 }

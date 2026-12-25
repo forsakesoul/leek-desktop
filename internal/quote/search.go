@@ -112,7 +112,16 @@ func (s *Store) Find(query string) ([]Match, error) {
 	if len(coins) > 0 {
 		err = nil // found, whatever the network says
 	}
-	return slices.Concat(coins, stocks, funds), err
+	// A coin goes ahead of the stocks only when it is what was typed.
+	named, near := []Match{}, []Match{}
+	for _, m := range coins {
+		if coinNamed(m.Code, query) {
+			named = append(named, m)
+		} else {
+			near = append(near, m)
+		}
+	}
+	return slices.Concat(named, stocks, near, funds), err
 }
 
 func (s *Store) search(query string) (out []Match, lofs map[string]bool, err error) {

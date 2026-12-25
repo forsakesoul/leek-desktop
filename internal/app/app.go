@@ -105,6 +105,7 @@ type app struct {
 	hidden, restorePanel, restoreWindow, restoreFloat bool
 
 	shortcuts []string        // registered
+	stepKeys  [2]string       // those for the previous and next code, "" if not had
 	fetching  map[string]bool // series being asked for
 	minutes   minuteCache
 	slot      chan struct{} // one request for a series at a time
@@ -478,6 +479,10 @@ func (a *app) open() {
 // reveal opens the window on code, under the filter chosen if it lists it.
 func (a *app) reveal(code string) {
 	a.open()
+	// A notice may be clicked long after its code was taken off.
+	if !slices.Contains(a.data.Codes(), code) {
+		return
+	}
 	if !slices.Contains(shown(a.data.Data, filterOf(a.data.Data, a.edit.filter.Peek())), code) {
 		a.edit.filter.Set("all")
 	}
@@ -579,7 +584,7 @@ func (a *app) registerShortcuts() {
 	for _, key := range a.shortcuts {
 		mygo.GlobalShortcut.Unregister(key)
 	}
-	a.shortcuts = nil
+	a.shortcuts, a.stepKeys = nil, [2]string{}
 	a.taken.Set(nil)
 	// The keys chosen by hand, and those of the three there have long been.
 	chosen := []string{
@@ -599,17 +604,26 @@ func (a *app) registerShortcuts() {
 		{a.data.NextKey, nextKey, func() { a.step(1) }},
 	} {
 		// Of a default the user never asked for, nothing is said if the
-		// key is theirs for something else.
-		if s.key == "" && (s.fallback == prevKey || s.fallback == nextKey) && slices.Contains(chosen, s.fallback) {
+		// key is taken, by another of the app's or by another program.
+		unasked := s.key == "" && (s.fallback == prevKey || s.fallback == nextKey)
+		if unasked && slices.Contains(chosen, s.fallback) {
 			continue
 		}
 		key := keyOr(s.key, s.fallback)
 		if err := registerKey(key, s.fn); err != nil {
 			log.Print(err)
-			a.taken.Set(func(l look.Look) string { return l.Taken(key) })
+			if !unasked {
+				a.taken.Set(func(l look.Look) string { return l.Taken(key) })
+			}
 			continue
 		}
 		a.shortcuts = append(a.shortcuts, key)
+		switch s.fallback {
+		case prevKey:
+			a.stepKeys[0] = key
+		case nextKey:
+			a.stepKeys[1] = key
+		}
 	}
 }
 
@@ -629,8 +643,8 @@ func (a *app) menu() *mygo.Menu {
 		keyed(w.ToggleLook, keyOr(a.data.LookKey, lookKey), func() { a.toggleLook(); a.wake() }),
 		keyed(w.HideAll, keyOr(a.data.HideKey, hideKey), a.toggleHidden),
 		mygo.Separator(),
-		keyed(w.PrevCode, keyOr(a.data.PrevKey, prevKey), func() { a.step(-1) }),
-		keyed(w.NextCode, keyOr(a.data.NextKey, nextKey), func() { a.step(1) }),
+		keyed(w.PrevCode, a.stepKeys[0], func() { a.step(-1) }),
+		keyed(w.NextCode, a.stepKeys[1], func() { a.step(1) }),
 		mygo.Separator(),
 	}
 	// Only with something to do about an update.

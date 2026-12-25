@@ -23,3 +23,11 @@ func TestImportKeepsTheCoins(t *testing.T) {
 		t.Error("twice:", d.Stocks)
 	}
 }
+
+func TestImportTakesOffThePanelWhatIsNoLongerListed(t *testing.T) {
+	d := store.Data{Stocks: []string{"sh600000", "hk00700"}, Panel: []string{"sh600000", "hk00700"}}
+	Plan{HasStocks: true, Stocks: []string{"hk00700"}}.Apply(&d, true)
+	if !slices.Equal(d.Panel, []string{"hk00700"}) {
+		t.Error(d.Panel)
+	}
+}

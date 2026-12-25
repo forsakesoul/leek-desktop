@@ -19,7 +19,12 @@ func TestTheLogsAreExported(t *testing.T) {
 		path string
 		err  error
 	}
-	askSave = func(mygo.SaveDialogOptions) (string, error) { return answer.path, answer.err }
+	askSave = func(o mygo.SaveDialogOptions) (string, error) {
+		if o.DefaultPath != "probelet-logs.txt" {
+			t.Error("offered as", o.DefaultPath)
+		}
+		return answer.path, answer.err
+	}
 
 	a := newTestApp(t)
 	a.logDir = t.TempDir()
@@ -40,7 +45,12 @@ func TestTheLogsAreExported(t *testing.T) {
 		if err := tt.Click("Export logs"); err != nil {
 			t.Fatal(err, tt.Texts())
 		}
-		(<-posted)()
+		done := <-posted
+		// Written before the main thread hears of it.
+		if _, e := os.Stat(path); path != "" && e != nil {
+			t.Error(e)
+		}
+		done()
 		tt.Advance(time.Second)
 	}
 	export("", nil) // cancelled

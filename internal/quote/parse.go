@@ -59,7 +59,7 @@ func (q *Quote) at(layout, value string, loc *time.Location) {
 
 func currency(code string) string {
 	switch {
-	case strings.HasPrefix(code, "usr_"), strings.HasPrefix(code, "hf_"), strings.HasPrefix(code, "sh900"):
+	case strings.HasPrefix(code, "usr_"), strings.HasPrefix(code, "hf_"), strings.HasPrefix(code, "sh900"), IsCoin(code):
 		return "USD"
 	case strings.HasPrefix(code, "sz200"), strings.HasPrefix(code, "hk"):
 		return "HKD"

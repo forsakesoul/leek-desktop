@@ -68,14 +68,15 @@ func (l Look) Month(day time.Time, year bool) string {
 	return day.Format("1") + "月"
 }
 
-// Figure writes a value of a chart with decimals places. Veiled it is a
-// latency, in seconds from a thousand on, with no exact price in it.
+// Figure writes a price, on a chart or off it, with decimals places. Veiled
+// it is a latency, in seconds from ten thousand on: no latency reads so long
+// in milliseconds, and some prices do.
 func (l Look) Figure(v float64, decimals int) string {
 	if !l.Veiled {
 		return number(v, decimals)
 	}
-	if v >= 1000 {
-		return number(v/1000, max(decimals, 1)) + " s"
+	if v >= 10000 {
+		return number(v/1000, 2) + " s"
 	}
 	return number(v, decimals) + " ms"
 }

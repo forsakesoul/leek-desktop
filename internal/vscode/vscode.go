@@ -314,7 +314,14 @@ func (p Plan) Funds() int {
 // those too. A holding stays only for a code still listed.
 func (p Plan) Apply(d *store.Data, holdings bool) {
 	if p.HasStocks {
-		d.Stocks = slices.Clone(p.Stocks)
+		// The extension has no coins, so it has no say on those listed here.
+		var coins []string
+		for _, c := range d.Stocks {
+			if quote.IsCoin(c) && !slices.Contains(p.Stocks, c) {
+				coins = append(coins, c)
+			}
+		}
+		d.Stocks = append(slices.Clone(p.Stocks), coins...)
 	}
 	if p.HasFunds {
 		d.FundGroups = store.Data{FundGroups: p.Groups}.Clone().FundGroups

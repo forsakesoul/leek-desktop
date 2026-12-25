@@ -25,7 +25,7 @@ var (
 )
 
 // Valid reports whether code may be put in a request.
-func Valid(code string) bool { return codeForm.MatchString(code) }
+func Valid(code string) bool { return codeForm.MatchString(code) || IsCoin(code) }
 
 // Futures is the code meant by input typed as a future, "" if it is not one.
 func Futures(input string) string {
@@ -65,9 +65,9 @@ func (s *Store) Search(query string) ([]Match, error) {
 	return slices.DeleteFunc(all, Match.OTC), err
 }
 
-// Find is Search with the funds off the exchange: those matching by name, the
-// other side of each LOF, and the one with the six digits typed. The listed
-// stocks come first, then the funds.
+// Find is Search with the coins, and the funds off the exchange: those
+// matching by name, the other side of each LOF, and the one with the six
+// digits typed. The coins come first, then the listed stocks, then the funds.
 func (s *Store) Find(query string) ([]Match, error) {
 	// The search does not know every fund by its code.
 	var looked Match
@@ -108,7 +108,11 @@ func (s *Store) Find(query string) ([]Match, error) {
 			*into = append(*into, m)
 		}
 	}
-	return append(stocks, funds...), err
+	coins := FindCoins(query)
+	if len(coins) > 0 {
+		err = nil // found, whatever the network says
+	}
+	return slices.Concat(coins, stocks, funds), err
 }
 
 func (s *Store) search(query string) (out []Match, lofs map[string]bool, err error) {

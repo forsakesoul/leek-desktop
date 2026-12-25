@@ -35,11 +35,14 @@ const (
 	stocks = iota
 	funds
 	hongKong
+	crypto
 	groups
 )
 
 func groupOf(code string) int {
 	switch {
+	case IsCoin(code):
+		return crypto
 	case isFund(code):
 		return funds
 	case strings.HasPrefix(code, "hk"):
@@ -60,8 +63,12 @@ type Store struct {
 	quotes               map[string]Quote
 	bad                  map[string]time.Time // when a code was refused
 	minutesBlocked       time.Time            // until when the series are left alone
+	coinsBlocked         time.Time            // the quotes of the coins
+	barsBlocked          time.Time            // and their minute line
+	asked                [groups]time.Time    // when each group was last
 	busy, loaded         [groups]bool
 	flight, next         [groups][]string // being asked for, and to ask for after
+	last                 [groups][]string // asked for at asked
 	down, probing        bool
 	interval             time.Duration
 	lastProbe, recovered time.Time
@@ -100,6 +107,12 @@ func (s *Store) Refresh(codes []string, changed func()) {
 		if len(list) == 0 {
 			continue
 		}
+		// Coins are asked for while every market is closed, and the others
+		// then no more often than without them.
+		if g != crypto && len(byGroup[crypto]) > 0 && s.loaded[g] && Interval(list, s.now()) == Idle &&
+			s.now().Sub(s.asked[g]) < Idle && !slices.ContainsFunc(list, func(c string) bool { return !slices.Contains(s.last[g], c) }) {
+			continue
+		}
 		if s.busy[g] {
 			if slices.ContainsFunc(list, func(c string) bool { return !slices.Contains(s.flight[g], c) }) {
 				s.next[g] = list
@@ -107,12 +120,14 @@ func (s *Store) Refresh(codes []string, changed func()) {
 			continue
 		}
 		s.busy[g], s.flight[g] = true, list
+		s.asked[g], s.last[g] = s.now(), list
 		s.wg.Go(func() {
 			for list != nil {
 				got := s.fetch(g, list)
 				s.mu.Lock()
 				s.merge(got)
-				s.loaded[g] = s.loaded[g] || len(got) > 0
+				// Without coins there is no hurrying: they have the one source.
+				s.loaded[g] = s.loaded[g] || len(got) > 0 || g == crypto
 				list, s.next[g] = s.next[g], nil
 				s.busy[g], s.flight[g] = list != nil, list
 				s.mu.Unlock()
@@ -179,6 +194,9 @@ func (s *Store) Loaded(codes []string) bool {
 }
 
 func (s *Store) fetch(group int, codes []string) map[string]Quote {
+	if group == crypto {
+		return s.fetchCoins(codes)
+	}
 	if group == hongKong {
 		got, _ := s.fromTencent(codes)
 		return got

@@ -31,8 +31,9 @@ type Candle struct {
 	Open, High, Low, Close float64
 }
 
-// HasCandles reports whether there can be candles for code.
-func HasCandles(code string) bool { return HasMinutes(code) }
+// HasCandles reports whether there can be candles for code: coins have the
+// day's line alone.
+func HasCandles(code string) bool { return HasMinutes(code) && !IsCoin(code) }
 
 // Symbol is what the candle requests call code. A US stock takes its
 // exchange's suffix, which only a quote tells: the caller keeps the answer.

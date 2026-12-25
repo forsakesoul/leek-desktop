@@ -30,6 +30,7 @@ type fetched struct {
 // and a restart is no reason to ask again.
 type minuteCache struct {
 	Until  time.Time // the source is left alone until then
+	Coins  time.Time // as Until, the other source, of coins
 	Codes  map[string]fetched
 	Series map[string]quote.Series
 }
@@ -38,12 +39,20 @@ func tradingDay(code string, at time.Time) string {
 	return quote.LocalTime(code, at).Format("20060102")
 }
 
+// until is where the refusals of the source of code are kept.
+func (c *minuteCache) until(code string) *time.Time {
+	if quote.IsCoin(code) {
+		return &c.Coins
+	}
+	return &c.Until
+}
+
 // seriesDue reports whether to ask for the series of code: once a trading
 // day, and once more after the open if that did not bring today's. With one
 // of an earlier day to show, the first waits for the open too: a panel that
 // stays up would spend both tries around midnight.
 func (a *app) seriesDue(code string, now time.Time) bool {
-	if !quote.HasMinutes(code) || a.fetching[code] || now.Before(a.minutes.Until) {
+	if !quote.HasMinutes(code) || a.fetching[code] || now.Before(*a.minutes.until(code)) {
 		return false
 	}
 	f, today := a.minutes.Codes[code], tradingDay(code, now)
@@ -57,7 +66,11 @@ func (a *app) seriesDue(code string, now time.Time) bool {
 	}
 	local := quote.LocalTime(code, now)
 	traded := a.prices.Peek()[code].Time
-	return local.Hour()*60+local.Minute() >= openMinute && !traded.IsZero() && tradingDay(code, traded) == today
+	open := openMinute
+	if quote.IsCoin(code) {
+		open = 5 // of the UTC day, when its first bar is whole
+	}
+	return local.Hour()*60+local.Minute() >= open && !traded.IsZero() && tradingDay(code, traded) == today
 }
 
 // fetchSeries asks for the sparklines while something shows them.
@@ -99,7 +112,7 @@ func (a *app) gotSeries(code string, series quote.Series, err error, now time.Ti
 		// Outside its hours there is one price of a US stock: worth another
 		// try once it has opened.
 	case errors.Is(err, quote.ErrBlocked):
-		a.minutes.Until = now.Add(blockedWait)
+		*a.minutes.until(code) = now.Add(blockedWait)
 	case err == nil:
 		f.Done = series.Date == today
 		all := maps.Clone(a.series.Peek())
@@ -129,7 +142,7 @@ func (a *app) keepMinutes() {
 func (a *app) readMinutes() {
 	var c minuteCache
 	if !a.data.ReadCache(seriesFile, &c) || c.Codes == nil || c.Series == nil {
-		c = minuteCache{Until: c.Until, Codes: map[string]fetched{}, Series: map[string]quote.Series{}}
+		c = minuteCache{Until: c.Until, Coins: c.Coins, Codes: map[string]fetched{}, Series: map[string]quote.Series{}}
 	}
 	a.minutes = c
 	a.series.Set(maps.Clone(c.Series))

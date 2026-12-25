@@ -9,6 +9,8 @@ import (
 const (
 	Busy = 5 * time.Second
 	Idle = 5 * time.Minute // never stops: net values come out in the evening
+	// Round is for coins, which never close, while every market is.
+	Round = 30 * time.Second
 )
 
 // Closed reports whether the market of code is not trading at now; last is
@@ -17,6 +19,9 @@ const (
 // dated today ten minutes after the open counts as closed. Funds do not:
 // some are only ever dated the day before.
 func Closed(code string, now, last time.Time) bool {
+	if IsCoin(code) {
+		return false
+	}
 	if Interval([]string{code}, now) != Busy {
 		return true
 	}
@@ -41,6 +46,7 @@ var markets = map[string]market{
 	"hf": {shanghai, 9, 7},
 	"hk": {hongkong, 9, 16},
 	"us": {newYork, 4, 20},
+	"cc": {time.UTC, 0, 24}, // its day alone counts: it never closes
 }
 
 func marketOf(code string) string {
@@ -54,9 +60,15 @@ func marketOf(code string) string {
 }
 
 // Interval is Busy if the market of any of codes trades at now, or closed
-// within the last 5 minutes, and Idle otherwise.
+// within the last 5 minutes; otherwise Round with a coin among them, and Idle
+// without.
 func Interval(codes []string, now time.Time) time.Duration {
+	idle := Idle
 	for _, c := range codes {
+		if IsCoin(c) {
+			idle = Round
+			continue
+		}
 		m, ok := markets[marketOf(c)]
 		if !ok {
 			continue
@@ -76,5 +88,5 @@ func Interval(codes []string, now time.Time) time.Duration {
 			return Busy
 		}
 	}
-	return Idle
+	return idle
 }

@@ -75,7 +75,6 @@ type Data struct {
 	NextKey     string   `json:"nextKey,omitempty"`
 	Tones       string   `json:"tones,omitempty"` // "green" for a rise, "none", or red
 	NoChart     bool     `json:"noChart,omitempty"`
-	NoList      bool     `json:"noList,omitempty"`
 }
 
 const (
@@ -113,9 +112,10 @@ func ParseHolding(quantity, cost string) (Holding, error) {
 	return h, nil
 }
 
-// SetHolding records h for code, or forgets the holding if h is zero.
+// SetHolding records h for code, or forgets the holding if h is zero. A coin
+// is shown for its price and never held.
 func (d *Data) SetHolding(code string, h Holding) {
-	if h == (Holding{}) {
+	if h == (Holding{}) || strings.HasPrefix(code, "cc_") {
 		delete(d.Holdings, code)
 		return
 	}

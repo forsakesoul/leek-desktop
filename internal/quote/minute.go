@@ -34,7 +34,7 @@ const blockedFor = 30 * time.Minute
 // HasMinutes reports whether there can be a series for code: futures and
 // funds have none.
 func HasMinutes(code string) bool {
-	return Valid(code) && (isAShare(code) || strings.HasPrefix(code, "hk") || strings.HasPrefix(code, "usr_"))
+	return Valid(code) && (isAShare(code) || strings.HasPrefix(code, "hk") || strings.HasPrefix(code, "usr_") || IsCoin(code))
 }
 
 // LocalTime is t where code trades, which is what its series counts in.
@@ -45,11 +45,14 @@ func LocalTime(code string, t time.Time) time.Time {
 	return t.In(shanghai)
 }
 
-// Extend puts the price of q at the end of series, one point a minute,
-// starting a new one on a new day.
+// Extend puts the price of q at the end of series, one point a minute, or
+// five for a coin, starting a new one on a new day.
 func (series Series) Extend(q Quote) Series {
 	if !HasMinutes(q.Code) || q.Price <= 0 || q.Time.IsZero() || q.DateOnly {
 		return series
+	}
+	if IsCoin(q.Code) {
+		return series.extendCoin(q)
 	}
 	t := LocalTime(q.Code, q.Time)
 	date, minute := t.Format("20060102"), t.Format("1504")
@@ -75,6 +78,9 @@ func (s *Store) Minute(code string) (Series, error) {
 	if !HasMinutes(code) {
 		return Series{}, ErrNoSeries
 	}
+	if IsCoin(code) {
+		return s.coinMinute(code)
+	}
 	name := strings.TrimPrefix(tencentCode(code), "r_")
 	body, err := s.ifzq(minuteURL + name)
 	if err != nil {
@@ -93,10 +99,7 @@ func (s *Store) ifzq(url string) (string, error) {
 		return "", ErrHeld
 	}
 	body, err := s.get(url, tencentTimeout, "", encoding.Nop)
-	var status statusError
-	refused := errors.As(err, &status) && (status == 501 || status == 403 || status == 429)
-	// A firewall's page may also say 200.
-	if refused || err == nil && strings.HasPrefix(strings.TrimSpace(body), "<") {
+	if refusal(body, err) {
 		s.mu.Lock()
 		s.minutesBlocked = s.now().Add(blockedFor)
 		s.mu.Unlock()

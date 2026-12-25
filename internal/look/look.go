@@ -59,7 +59,7 @@ type Words struct {
 }
 
 var plainWords = Words{
-	All: "全部", Stocks: "股票", Funds: "基金", NewGroup: "新建分组", Settings: "设置", Dashboard: "打开主窗口", Quit: "退出",
+	All: "全部", Stocks: "市场", Funds: "基金", NewGroup: "新建分组", Settings: "设置", Dashboard: "打开主窗口", Quit: "退出",
 	Search: "搜索代码或名称", Empty: "列表为空",
 	Name: "名称", Trend: "分时", Price: "最新价", Change: "涨跌幅", NoSeries: "暂无分时数据", Chart: "分时走势",
 	Open: "今开", High: "最高", Low: "最低", Prev: "昨收", Nav: "单位净值",
@@ -110,8 +110,8 @@ func (l Look) Words() Words {
 	return w
 }
 
-// Markets are the views of one kind of stock, in the order shown.
-var Markets = []string{"a", "hk", "us", "futures"}
+// Markets are the views of one kind of stock or coin, in the order shown.
+var Markets = []string{"a", "hk", "us", "futures", "crypto"}
 
 // Market is which of Markets code belongs to, "" for a fund.
 func Market(code string) string {
@@ -124,6 +124,8 @@ func Market(code string) string {
 		return "us"
 	case strings.HasPrefix(code, "nf_"), strings.HasPrefix(code, "hf_"):
 		return "futures"
+	case strings.HasPrefix(code, "cc_"):
+		return "crypto"
 	}
 	return ""
 }
@@ -138,6 +140,8 @@ func (l Look) MarketName(market string) string {
 		return l.pick("美股", "us")
 	case "futures":
 		return l.pick("期货", "queue")
+	case "crypto":
+		return l.pick("加密货币", "mesh")
 	}
 	return ""
 }
@@ -158,6 +162,8 @@ func prefix(market string) string {
 		return "us/"
 	case "futures":
 		return "queue/"
+	case "crypto":
+		return "mesh/"
 	}
 	return "batch/"
 }
@@ -240,6 +246,8 @@ func found(code, abbr string) string {
 		return Alias(code, abbr)
 	}
 	switch Market(code) {
+	case "crypto":
+		// Left empty: the code would say which coin.
 	case "a", "hk":
 		abbr = code[2:]
 	case "us":
@@ -289,7 +297,7 @@ func (l Look) Value(v float64, decimals int) string {
 	if v <= 0 {
 		return "--"
 	}
-	return number(v, decimals) + l.pick("", " ms")
+	return l.Figure(v, decimals)
 }
 
 func (l Look) source(s quote.Source) string {

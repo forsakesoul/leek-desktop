@@ -3,9 +3,10 @@ package quote
 import "strings"
 
 // Holdable reports whether code can be held: futures need a multiplier
-// there is none of here, and an index cannot be bought.
+// there is none of here, an index cannot be bought, and coins are for their
+// price alone.
 func Holdable(code string) bool {
-	if !Valid(code) {
+	if !Valid(code) || IsCoin(code) {
 		return false
 	}
 	switch {

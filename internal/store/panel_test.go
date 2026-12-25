@@ -17,7 +17,7 @@ func TestAnOlderFileIsReadAndLeft(t *testing.T) {
 	}
 	s := Open(dir)
 	if s.Broken != nil || !slices.Equal(s.PanelCodes(), []string{"sh600519", "hk00700", "110022"}) ||
-		s.QuietClosed || s.PrevKey != "" || s.NextKey != "" || s.Tones != "" || s.NoChart || s.NoList {
+		s.QuietClosed || s.PrevKey != "" || s.NextKey != "" || s.Tones != "" || s.NoChart {
 		t.Errorf("%v %+v", s.Broken, s.Data)
 	}
 	if b, _ := os.ReadFile(path); string(b) != old {
@@ -29,7 +29,7 @@ func TestWhatThePanelsShow(t *testing.T) {
 	s := Open(t.TempDir())
 	s.Stocks, s.FundGroups = []string{"sh600519", "hk00700", "nf_IF0"}, []Group{{Name: "g", Codes: []string{"110022"}}}
 	s.Panel = []string{"110022", "gone", "hk00700"}
-	s.QuietClosed, s.PrevKey, s.NextKey, s.Tones, s.NoChart, s.NoList = true, "a", "b", "none", true, true
+	s.QuietClosed, s.PrevKey, s.NextKey, s.Tones, s.NoChart = true, "a", "b", "none", true
 	shows := func(want ...string) {
 		t.Helper()
 		if got := s.PanelCodes(); !slices.Equal(got, want) {
@@ -40,7 +40,7 @@ func TestWhatThePanelsShow(t *testing.T) {
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if k := Open(s.Dir()); !slices.Equal(k.Panel, s.Panel) || !k.QuietClosed || k.PrevKey != "a" || k.NextKey != "b" || k.Tones != "none" || !k.NoChart || !k.NoList {
+	if k := Open(s.Dir()); !slices.Equal(k.Panel, s.Panel) || !k.QuietClosed || k.PrevKey != "a" || k.NextKey != "b" || k.Tones != "none" || !k.NoChart {
 		t.Errorf("kept %+v", k.Data)
 	}
 	c := s.Clone()

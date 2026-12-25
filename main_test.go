@@ -1358,6 +1358,20 @@ func feed(a *app, version string, fail *error) (run func()) {
 	}
 }
 
+// The sidebar draws the line again only when the update moves on, so what it
+// drew while everything was hidden has to be right afterwards too.
+func TestTheUpdateLineOutlastsHiding(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.mainView, 980, 600)
+	a.hidden = true
+	a.upd.Set(updateView{State: updates.Available, Version: "9.0.0"})
+	tt.Texts()
+	a.hidden = false
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "Update to 9.0.0") {
+		t.Error("no update line after unhiding")
+	}
+}
+
 func TestUpdatingAndRestarting(t *testing.T) {
 	a := newTestApp(t)
 	for _, code := range a.data.Stocks {
@@ -1390,11 +1404,6 @@ func TestUpdatingAndRestarting(t *testing.T) {
 	if state() != updates.Available || menu() != "Update to 9.0.0" {
 		t.Fatalf("found: %v %q", state(), menu())
 	}
-	a.hidden = true
-	if menu() != "" {
-		t.Error("hidden, the menu says of it")
-	}
-	a.hidden = false
 	a.download()
 	run()
 	if state() != updates.Ready || a.updating.record.Installing != "9.0.0" || menu() != "Restart to update" {

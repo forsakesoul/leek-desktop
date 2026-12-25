@@ -510,7 +510,7 @@ func (a *app) menu() *mygo.Menu {
 		mygo.Separator(),
 	}
 	// Only with something to do about an update.
-	if label, fn := a.updateAction(a.look()); label != "" {
+	if label, fn := a.updateAction(a.look()); label != "" && !a.hidden {
 		line := item(label, fn)
 		if fn == nil {
 			line = &mygo.MenuItem{Label: label, Disabled: true}

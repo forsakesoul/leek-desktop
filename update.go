@@ -250,7 +250,7 @@ func (a *app) restart() {
 func (a *app) updateAction(l look.Look) (string, func()) {
 	v := a.upd.Peek()
 	label := l.UpdateLine(v.State, v.Version)
-	if a.hidden || label == "" {
+	if label == "" {
 		return "", nil
 	}
 	switch v.State {

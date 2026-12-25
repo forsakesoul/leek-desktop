@@ -24,7 +24,7 @@ Mac 不知道选哪个：点左上角苹果菜单 →“关于本机”，写着
 
 点列表里的一只，右侧展开分时走势、当日行情和持仓：
 
-<img src="docs/images/overview.png" alt="点开一只之后：列表右侧是分时走势和持仓" width="100%">
+<img src="docs/images/overview.png" alt="点开一只之后：列表右侧是带提醒线的分时图、当日行情和持仓" width="100%">
 
 ## 特性
 
@@ -81,7 +81,7 @@ Mac 在菜单栏标题显示一只股票；Windows 托盘不能直接显示价�
 </td>
 <td width="50%">
 
-<img src="docs/images/holdings.png" alt="详情栏：分时走势图、当日行情和持仓盈亏" width="100%">
+<img src="docs/images/holdings.png" alt="详情栏：带提醒线的分时图，当日行情与成交额、市盈率等，持仓盈亏和两条提醒" width="100%">
 
 </td>
 </tr>
@@ -95,7 +95,7 @@ Mac 在菜单栏标题显示一只股票；Windows 托盘不能直接显示价�
 </td>
 <td width="50%">
 
-<img src="docs/images/kline.png" alt="详情栏的日线图：蜡烛和五条均线" width="100%">
+<img src="docs/images/kline.png" alt="详情栏的日线图：蜡烛、五条均线、成交量，右侧是成本线和提醒线" width="100%">
 
 </td>
 </tr>

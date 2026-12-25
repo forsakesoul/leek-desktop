@@ -58,12 +58,33 @@ else
 		{ cat "$work/build.log"; die "build failed"; }
 fi
 
-zip_name() {
+# The files downloaded by hand say their version: two of them side by side
+# can be told apart.
+download_name() {
 	case $1 in
-	darwin-arm64) echo Pulse-macos-apple-silicon.zip ;;
-	darwin-amd64) echo Pulse-macos-intel.zip ;;
-	windows-amd64) echo Pulse-windows-x64.zip ;;
+	darwin-arm64) echo "Pulse-$version-macos-apple-silicon.dmg" ;;
+	darwin-amd64) echo "Pulse-$version-macos-intel.dmg" ;;
+	windows-amd64) echo "Pulse-$version-windows-x64.zip" ;;
 	esac
+}
+
+mounted=
+unmount() {
+	[ -z "$mounted" ] || hdiutil detach -quiet "$mounted" || hdiutil detach -quiet -force "$mounted"
+	mounted=
+}
+trap unmount EXIT
+
+# What codesign and notarytool say of a failure may name the signer and the
+# profile, so it goes to a file.
+notarize_image() {
+	codesign --force --timestamp --sign "$PULSE_SIGN_IDENTITY" "$1" 2>"$work/sign.log" ||
+		die "cannot sign the image, see $work/sign.log"
+	xcrun notarytool submit "$1" --keychain-profile "$PULSE_NOTARY_PROFILE" --wait --output-format json \
+		>"$work/result.json" 2>"$work/notary.log" || die "notarization failed, see $work/notary.log"
+	status=$(json status "$work/result.json")
+	[ "$status" = Accepted ] || die "notarization: $status, submission $(json id "$work/result.json")"
+	xcrun stapler staple -q "$1" || die "cannot staple the image"
 }
 
 for target in $targets; do
@@ -81,21 +102,29 @@ for target in $targets; do
 		*) cp -R "$out/$target/." "$from/" ;;
 		esac
 	fi
-	zip=$dist/$(zip_name "$target")
+	download=$dist/$(download_name "$target")
 	case $target in
-	darwin-*) ditto -c -k --norsrc --noextattr --keepParent "$from/Pulse.app" "$zip" ;;
+	darwin-*)
+		ditto "$from/Pulse.app" "$stage/Pulse.app"
+		ln -s /Applications "$stage/Applications"
+		hdiutil create -quiet -volname "Pulse $version" -srcfolder "$stage" -fs HFS+ -format UDZO "$download"
+		[ -n "$trial" ] || notarize_image "$download"
+		;;
 	*)
 		cp -R "$from" "$stage/Pulse"
-		(cd "$stage" && zip -qrX "$zip" Pulse)
+		(cd "$stage" && zip -qrX "$download" Pulse)
 		;;
 	esac
 
 	echo "== $target"
 	case $target in
 	darwin-*)
-		ditto -x -k "$zip" "$check"
+		hdiutil attach -quiet -readonly -nobrowse -mountpoint "$check" "$download"
+		mounted=$check
 		app=$check/Pulse.app
-		diff -r "$from/Pulse.app" "$app" || die "$target: the zip differs from the archive"
+		diff -r "$from/Pulse.app" "$app" || die "$target: the image differs from the archive"
+		[ "$(readlink "$check/Applications")" = /Applications ] || die "$target: no way to Applications"
+		echo "$(diskutil info "$check" | sed -n 's/^ *Volume Name: *//p'): $(ls "$check" | tr '\n' ' ')"
 		codesign --verify --deep --strict "$app" || die "$target: bad signature"
 		[ "$(json CFBundleShortVersionString "$app/Contents/Info.plist")" = "$version" ] || die "$target: wrong version"
 		arch=arm64
@@ -108,10 +137,14 @@ for target in $targets; do
 			grep -q 'flags=.*runtime' <<<"$details" || die "$target: no hardened runtime"
 			xcrun stapler validate -q "$app" || die "$target: not stapled"
 			spctl --assess --type execute "$app" || die "$target: Gatekeeper refuses it"
+			xcrun stapler validate -q "$download" || die "$target: the image is not stapled"
+			spctl --assess --type open --context context:primary-signature "$download" ||
+				die "$target: Gatekeeper refuses the image"
 		fi
+		unmount
 		;;
 	*)
-		unzip -q "$zip" -d "$check"
+		unzip -q "$download" -d "$check"
 		diff -r "$from" "$check/Pulse" || die "$target: the zip differs from the archive"
 		file "$check/Pulse/Pulse.exe" | grep -q 'PE32+.*x86-64' || die "$target: wrong architecture"
 		[ -f "$check/Pulse/.mygo-files" ] || [ -n "$trial" ] || die "$target: no .mygo-files"

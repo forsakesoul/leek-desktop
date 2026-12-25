@@ -6,7 +6,9 @@
 
 `mygo.json` 里要有 `macos.signCommand`（`scripts/sign-macos.sh %1`）和 `updates`（公钥、GitHub 仓库、`deltas: 0`）。不要设 `tagPrefix`，不要发预发布版。`identifier` 不能再改，改了旧版会拒绝更新。
 
-公证写在签名脚本里。mygo 自带的公证只在生成 DMG 时做，这里跳过了 DMG。
+应用的公证写在签名脚本里（mygo 自带的公证只在它生成 DMG 时做，这里跳过了）。手动下载的 DMG 由 `release.sh` 用 `hdiutil` 从更新包解出的应用生成，再单独签名、公证、钉票据。
+
+手动下载的文件名带版本号，里面的 `Pulse.app` 和 Windows 的 `Pulse` 文件夹不带：应用内更新原地换内容，带版本号的名字更新后就对不上了，手动装的新版还会和旧版并存成好几份。
 
 ## 步骤
 
@@ -19,7 +21,7 @@
    | `PULSE_SIGN_IDENTITY` | Developer ID Application 签名身份 |
    | `PULSE_NOTARY_PROFILE` | notarytool 的钥匙串配置名 |
 
-3. 运行 `scripts/release.sh <完整的提交 SHA>`。它从 GitHub 干净克隆，构建三个平台，从更新包解出手动下载的 zip，核对签名、公证、架构、版本和清单，得到 9 个文件。任何一项不对就停下。
+3. 运行 `scripts/release.sh <完整的提交 SHA>`。它从 GitHub 干净克隆，构建三个平台，从更新包解出应用，做成 Mac 的 DMG 和 Windows 的 zip，核对内容、签名、公证、架构、版本和清单，得到 9 个文件。任何一项不对就停下。
 4. 按脚本最后给的命令建草稿 Release，标签必须是 `v<版本>`（下载地址写死在清单里）。
 5. 9 个文件齐了再公开，设为最新。
 6. 公开后在不登录的情况下下载三个 `update-*.json` 和各自的 `.tar.gz`，确认能取到。

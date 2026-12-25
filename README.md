@@ -6,9 +6,13 @@
 
 **菜单栏（Windows 是托盘）看盘应用，可以一键伪装成服务监控**
 
-Mac：[下载（苹果芯片）](https://github.com/forsakesoul/leek-desktop/releases/latest/download/Pulse-macos-apple-silicon.zip) · [下载（Intel）](https://github.com/forsakesoul/leek-desktop/releases/latest/download/Pulse-macos-intel.zip)
+**[下载最新版](https://github.com/forsakesoul/leek-desktop/releases/latest)**，在页面下方按系统选文件（文件名里带版本号）：
 
-Windows：[下载（64 位）](https://github.com/forsakesoul/leek-desktop/releases/latest/download/Pulse-windows-x64.zip)
+| 电脑 | 文件 |
+|---|---|
+| Mac，苹果芯片（M 系列） | `Pulse-<版本>-macos-apple-silicon.dmg` |
+| Mac，Intel | `Pulse-<版本>-macos-intel.dmg` |
+| Windows 64 位 | `Pulse-<版本>-windows-x64.zip` |
 
 Mac 不知道选哪个：点左上角苹果菜单 →“关于本机”，写着 M 开头的是苹果芯片。
 
@@ -138,11 +142,11 @@ Mac 在菜单栏标题显示一只股票；Windows 托盘不能直接显示价�
 
 ## 安装
 
-**Mac**：按自己的芯片[下载](https://github.com/forsakesoul/leek-desktop/releases/latest) zip，解压后把 `Pulse.app` 拖进“应用程序”，双击打开。
+**Mac**：按自己的芯片[下载](https://github.com/forsakesoul/leek-desktop/releases/latest) DMG，打开后把 `Pulse.app` 拖进“应用程序”，提示已有旧版时选“替换”，再从“应用程序”里打开。
 
 发布包已签名并公证。自己构建的只有 ad-hoc 签名，拿到别的 Mac 上会被拦下：到“系统设置 → 隐私与安全性”，在页面下方点“仍要打开”。
 
-**Windows**：下载 `Pulse-windows-x64.zip`，解压出 `Pulse` 文件夹，放到任意位置，双击 `Pulse.exe`。出现 SmartScreen 提示时点“更多信息 → 仍要运行”。
+**Windows**：下载 `Pulse-<版本>-windows-x64.zip`，解压出 `Pulse` 文件夹，放到任意位置，双击 `Pulse.exe`。出现 SmartScreen 提示时点“更多信息 → 仍要运行”。
 
 **在应用里更新**：之后的新版在“设置 → 通用”里点“更新”，装好后点“重启”。0.0.1 没有这个功能，需要手动下载安装这一次。
 

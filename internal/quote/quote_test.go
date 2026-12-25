@@ -375,7 +375,7 @@ func TestNavNeverGoesBack(t *testing.T) {
 func TestSearchAndFutures(t *testing.T) {
 	s := New(&http.Client{Transport: roundTrip(`v_hint="us~brk.b.n~\u4f2f\u514b~bkxe~GP^hk~00700~\u817e\u8baf~TXKG~GP^jj~007000~x~x~KJ"`)}, false, nil)
 	got, err := s.Search("x")
-	want := []Match{{"usr_brk.b", "伯克", "bkxe"}, {"hk00700", "腾讯", "txkg"}}
+	want := []Match{{"usr_brk.b", "伯克", "bkxe", false}, {"hk00700", "腾讯", "txkg", false}}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("%v %+v", err, got)
 	}

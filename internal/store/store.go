@@ -68,6 +68,14 @@ type Data struct {
 	// Holdings is by code: one for a fund listed in several groups.
 	Holdings map[string]Holding `json:"holdings,omitempty"`
 	Alerts   Alerts             `json:"alerts,omitzero"`
+	// Panel is what the floating and the small panel show, all if none.
+	Panel       []string `json:"panel,omitempty"`
+	QuietClosed bool     `json:"quietClosed,omitempty"` // the icon alone while the market is closed
+	PrevKey     string   `json:"prevKey,omitempty"`
+	NextKey     string   `json:"nextKey,omitempty"`
+	Tones       string   `json:"tones,omitempty"` // "green" for a rise, "none", or red
+	NoChart     bool     `json:"noChart,omitempty"`
+	NoList      bool     `json:"noList,omitempty"`
 }
 
 const (
@@ -286,6 +294,7 @@ func (d Data) Clone() Data {
 		d.Alerts.Rules[code] = slices.Clone(rules)
 	}
 	d.Stocks = slices.Clone(d.Stocks)
+	d.Panel = slices.Clone(d.Panel)
 	d.FundGroups = slices.Clone(d.FundGroups)
 	for i := range d.FundGroups {
 		d.FundGroups[i].Codes = slices.Clone(d.FundGroups[i].Codes)
@@ -306,11 +315,24 @@ func (d *Data) Codes() []string {
 	return out
 }
 
-// drop forgets the holding and rules of a code no longer listed anywhere.
+// PanelCodes is the codes of Panel in the order they are listed, or every
+// code if none of them is.
+func (d *Data) PanelCodes() []string {
+	all := d.Codes()
+	picked := slices.DeleteFunc(slices.Clone(all), func(c string) bool { return !slices.Contains(d.Panel, c) })
+	if len(picked) == 0 {
+		return all
+	}
+	return picked
+}
+
+// drop forgets the holding, rules and place in Panel of a code
+// no longer listed anywhere.
 func (d *Data) drop(code string) {
 	if !slices.Contains(d.Codes(), code) {
 		delete(d.Holdings, code)
 		delete(d.Alerts.Rules, code)
+		d.Panel = slices.DeleteFunc(d.Panel, func(c string) bool { return c == code })
 	}
 }
 

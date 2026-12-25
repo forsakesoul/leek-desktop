@@ -11,6 +11,24 @@ const (
 	Idle = 5 * time.Minute // never stops: net values come out in the evening
 )
 
+// Closed reports whether the market of code is not trading at now; last is
+// when its latest quote is from, zero if there is none. Holidays are not
+// known, so a listed stock of the mainland, Hong Kong or the US with nothing
+// dated today ten minutes after the open counts as closed. Funds do not:
+// some are only ever dated the day before.
+func Closed(code string, now, last time.Time) bool {
+	if Interval([]string{code}, now) != Busy {
+		return true
+	}
+	if last.IsZero() || !isAShare(code) && !strings.HasPrefix(code, "hk") && !strings.HasPrefix(code, "usr_") {
+		return false
+	}
+	zone := markets[marketOf(code)].zone
+	t := now.In(zone)
+	// All three open at half past nine.
+	return t.Hour()*60+t.Minute() >= 9*60+40 && last.In(zone).Format(time.DateOnly) != t.Format(time.DateOnly)
+}
+
 type market struct {
 	zone       *time.Location
 	open, shut int // hours; open > shut spans midnight

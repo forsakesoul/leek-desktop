@@ -4,8 +4,10 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/text/encoding"
 )
@@ -42,25 +44,88 @@ func Futures(input string) string {
 	return ""
 }
 
-// Match is one stock a search found. Abbr may be empty.
-type Match struct{ Code, Name, Abbr string }
+// Match is one stock or fund a search found. Abbr may be empty.
+type Match struct {
+	Code, Name, Abbr string
+	Fund             bool // an ETF or LOF on an exchange, or a fund off it
+}
 
-// Search asks Tencent for stocks of the markets there are quotes for.
+// OTC reports whether m is a fund bought off the exchange, which goes into a
+// group of funds; anything else is listed among the stocks.
+func (m Match) OTC() bool { return m.Fund && isFund(m.Code) }
+
+// found is how many of each Find returns at most, so that neither the stocks
+// nor the funds crowd the other out.
+const found = 6
+
+// Search asks Tencent for stocks of the markets there are quotes for. It
+// leaves out funds off the exchange: what it returns can be added as a stock.
 func (s *Store) Search(query string) ([]Match, error) {
+	all, _, err := s.search(query)
+	return slices.DeleteFunc(all, Match.OTC), err
+}
+
+// Find is Search with the funds off the exchange: those matching by name, the
+// other side of each LOF, and the one with the six digits typed. The listed
+// stocks come first, then the funds.
+func (s *Store) Find(query string) ([]Match, error) {
+	// The search does not know every fund by its code.
+	var looked Match
+	var wg sync.WaitGroup
+	if isFund(query) {
+		wg.Go(func() {
+			if name, err := s.LookupFund(query); err == nil {
+				looked = Match{Code: query, Name: name, Fund: true}
+			}
+		})
+	}
+	all, lofs, err := s.search(query)
+	wg.Wait()
+	// A LOF is sold both ways, and the search knows the listed one only.
+	var matches []Match
+	for _, m := range all {
+		matches = append(matches, m)
+		if lofs[m.Code] {
+			m.Code = m.Code[2:]
+			matches = append(matches, m)
+		}
+	}
+	if looked.Code != "" {
+		err = nil
+		if !slices.ContainsFunc(matches, func(m Match) bool { return m.Code == looked.Code }) {
+			matches = append([]Match{looked}, matches...)
+		}
+	}
+	var stocks, funds []Match
+	seen := map[string]bool{}
+	for _, m := range matches {
+		into := &stocks
+		if m.Fund {
+			into = &funds
+		}
+		if !seen[m.Code] && len(*into) < found {
+			seen[m.Code] = true
+			*into = append(*into, m)
+		}
+	}
+	return append(stocks, funds...), err
+}
+
+func (s *Store) search(query string) (out []Match, lofs map[string]bool, err error) {
 	body, err := s.get(searchURL+url.QueryEscape(query), sinaTimeout, "", encoding.Nop)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	m := hint.FindStringSubmatch(body)
 	if m == nil {
-		return nil, errors.New("not a search response")
+		return nil, nil, errors.New("not a search response")
 	}
 	// The names come as \u escapes.
 	list, err := strconv.Unquote(`"` + m[1] + `"`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []Match
+	lofs = map[string]bool{}
 	for _, row := range strings.Split(list, "^") {
 		f := strings.Split(row, "~")
 		if len(f) < 4 {
@@ -70,6 +135,7 @@ func (s *Store) Search(query string) ([]Match, error) {
 		switch market {
 		case "sh", "sz", "bj", "hk":
 			code = market + code
+		case "jj": // a fund, by its six digits
 		case "us":
 			// "brk.b.n": the last part names the exchange.
 			if i := strings.LastIndexByte(code, '.'); i > 0 {
@@ -80,10 +146,18 @@ func (s *Store) Search(query string) ([]Match, error) {
 			continue
 		}
 		if Valid(code) {
-			out = append(out, Match{code, f[2], strings.ToLower(f[3])})
+			kind := ""
+			if len(f) > 4 {
+				kind = f[4]
+			}
+			fund := market == "jj" || strings.Contains(kind, "ETF") || strings.Contains(kind, "LOF")
+			out = append(out, Match{code, f[2], strings.ToLower(f[3]), fund})
+			if (market == "sh" || market == "sz") && strings.Contains(kind, "LOF") {
+				lofs[code] = true
+			}
 		}
 	}
-	return out, nil
+	return out, lofs, nil
 }
 
 // Abbr is the pinyin abbreviation of a mainland or Hong Kong stock, "" if

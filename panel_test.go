@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"leek-desktop/internal/look"
@@ -108,5 +109,37 @@ func TestShowInPanelFromTheList(t *testing.T) {
 	}
 	if _, ok := tt.Find("In panel"); !ok {
 		t.Error("no mark")
+	}
+}
+
+// A row of the small panel opens the window on it, through a refresh.
+func TestARowOfTheSmallPanelOpensIt(t *testing.T) {
+	for _, plain := range []bool{false, true} {
+		a := newTestApp(t)
+		a.data.Plain = plain
+		a.saved.Set(a.data.Clone())
+		defer mygo.RunOnMain(func() {
+			if a.window != nil {
+				a.window.Close()
+			}
+		})
+		tt := ui.NewTester(a.panelView, panelWidth, panelHeight)
+		tt.Advance(time.Second)
+		row := func(code, name string) string {
+			if plain {
+				return code
+			}
+			return look.Alias(code, name)
+		}
+		a.edit.filter.Set("a")
+		clickAcross(t, a, tt, row("sh000001", ""))
+		if a.window == nil || a.edit.selected.Peek() != "sh000001" || a.edit.filter.Peek() != "a" {
+			t.Fatalf("plain %v: %v %q under %q", plain, a.window != nil, a.edit.selected.Peek(), a.edit.filter.Peek())
+		}
+		// Open already, and the filter has no such code.
+		clickAcross(t, a, tt, row("hk00700", "txkg"))
+		if a.edit.selected.Peek() != "hk00700" || a.edit.filter.Peek() != "all" {
+			t.Errorf("plain %v: %q under %q", plain, a.edit.selected.Peek(), a.edit.filter.Peek())
+		}
 	}
 }

@@ -72,10 +72,7 @@ func (a *app) notified(n *mygo.Notification, sent look.Look, err error) {
 // showNotified opens the window on what a clicked notification was about.
 func (a *app) showNotified(id string) {
 	code, _, _ := strings.Cut(id, "/")
-	a.open()
-	a.edit.filter.Set("all")
-	a.edit.selected.Set(code)
-	a.wake()
+	a.reveal(code)
 }
 
 func (a *app) addRule(code string) {

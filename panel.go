@@ -77,6 +77,8 @@ func (a *app) panelView() {
 					in := slices.Contains(picked, code)
 					if choosing {
 						row.Role(ui.RoleCheckBox).Checked(in).OnClick(func() { a.pick(code) })
+					} else {
+						row.OnClick(func() { a.reveal(code) })
 					}
 					row.Children(func() {
 						if choosing {

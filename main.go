@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -426,6 +427,16 @@ func (a *app) open() {
 	mygo.App.Focus() // an app without a Dock icon stays behind otherwise
 	a.fetchSeries()
 	a.fetchCandles() // back in sight, it need not wait for the next quotes
+}
+
+// reveal opens the window on code, under the filter chosen if it lists it.
+func (a *app) reveal(code string) {
+	a.open()
+	if !slices.Contains(shown(a.data.Data, filterOf(a.data.Data, a.edit.filter.Peek())), code) {
+		a.edit.filter.Set("all")
+	}
+	a.edit.selected.Set(code)
+	a.wake()
 }
 
 // toggleHidden puts everything out of sight but a bare menu bar icon, or

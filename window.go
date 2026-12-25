@@ -30,7 +30,7 @@ const (
 	sideWidth   = 168
 	detailWidth = 268
 	wideEnough  = 880 // for the detail beside the list
-	gainRoom    = 520 // the least a list with a gain column is read in
+	gainRoom    = 540 // the least a list with a gain column is read in
 	// A second click on a row within this is the other half of a double one.
 	doubleClick = 400 * time.Millisecond
 )
@@ -752,8 +752,9 @@ func (a *app) settingsDialog(l look.Look) {
 				row(w.HideKey, "", func() { ui.ShortcutRecorder(e.hideKey).Label(w.HideKey) })
 				row(w.LookKey, "", func() { ui.ShortcutRecorder(e.lookKey).Label(w.LookKey) })
 				row(w.StepKeys, "", func() {
-					ui.ShortcutRecorder(e.prevKey).Label(w.PrevCode)
-					ui.ShortcutRecorder(e.nextKey).Label(w.NextCode)
+					// Two share the line of one: narrower, or the label is squeezed.
+					ui.ShortcutRecorder(e.prevKey).Label(w.PrevCode).Style(s.Width(92), s.MinWidth(0))
+					ui.ShortcutRecorder(e.nextKey).Label(w.NextCode).Style(s.Width(92), s.MinWidth(0))
 				})
 				heading(w.General)
 				a.updateRows(l, row)
@@ -1651,10 +1652,12 @@ func (a *app) listPane(c *ui.Context, l look.Look, filter string, show func() pa
 					a.listButton(l)
 				}
 			})
-			ui.Spacer()
+			// The field takes the room first: an even share would cut its
+			// placeholder short beside a chart.
+			ui.Spacer().Style(s.Grow(.001))
 			search := ui.SearchField(e.query).Placeholder(w.Search).OnChange(a.searchChanged)
 			search.OnSubmit(func() { a.addFirst(filter) })
-			search.Label(w.Search).Key("search").Style(s.Grow(1), s.MaxWidth(260))
+			search.Label(w.Search).Key("search").Style(s.Grow(1000), s.MaxWidth(260))
 			if e.toSearch {
 				e.toSearch = false
 				search.Focus()

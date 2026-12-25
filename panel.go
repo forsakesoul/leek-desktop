@@ -132,8 +132,9 @@ func tick(on bool) {
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		if on {
 			c := p.Theme().AccentText
-			p.Line(r.X+3, r.Y+7, r.X+6, r.Y+10, 1.8, c)
-			p.Line(r.X+6, r.Y+10, r.X+11, r.Y+4, 1.8, c)
+			// A path: Painter.Line draws only level and upright ones.
+			mark := new(ui.Path).MoveTo(r.X+3, r.Y+7).LineTo(r.X+6, r.Y+10).LineTo(r.X+11, r.Y+4)
+			p.StrokePath(mark, 1.8, c)
 		}
 	})
 }

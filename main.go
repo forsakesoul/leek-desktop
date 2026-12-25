@@ -765,7 +765,9 @@ func main() {
 	}
 	logDir, err := mygo.App.Path(mygo.PathLogs)
 	if err == nil {
-		// The file first: it never fails, and Windows may have no stderr.
+		// The file says when itself. It goes first: it never fails, and
+		// Windows may have no stderr.
+		log.SetFlags(0)
 		log.SetOutput(io.MultiWriter(logs.New(logDir), os.Stderr))
 	} else {
 		log.Print(err)

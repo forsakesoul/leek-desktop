@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strconv"
+
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -8,20 +10,27 @@ import (
 
 func (a *app) panelView() {
 	c := ui.Current()
-	c.SetThemes(themes())
+	a.useTheme(c)
 	c.Root().Style(s.Background(s.Transparent))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
 		ui.Dynamic(func() {
 			l, data := a.viewLook(c), a.saved.Get()
 			w := l.Words()
 			codes := data.Codes()
-			ui.Row().Style(s.Padding(14, 16, 10), s.Justify(s.SpaceBetween), s.Align(s.End)).Children(func() {
-				ui.Text(w.Categories).Style(s.FontSize(15), s.FontWeight(s.Semibold))
-				ui.Text(l.Count(len(codes))).Style(muted)
+			// Veiled the head is a count of services, and there are no sums.
+			title, count := w.Categories, l.Count(len(codes))
+			if l.Veiled {
+				title, count = w.All, strconv.Itoa(len(codes))
+			}
+			ui.Row().Style(across, s.Gap(8), s.Padding(14, 16, 10)).Children(func() {
+				ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+				ui.Text(count).Style(muted, digits)
+				ui.Spacer()
+				pinButton("pin-panel", w.KeepOnTop, false, func() { a.setPinned(true, false) })
 			})
 			a.hint(l)
 			a.problemBanner(l)
-			if len(data.Holdings) > 0 {
+			if !l.Veiled && len(data.Holdings) > 0 {
 				ui.Dynamic(func() {
 					today, _, notes := l.Totals(a.summary())
 					ui.Row().Style(across, s.Gap(10), s.Padding(0, 16, 8)).Children(func() {

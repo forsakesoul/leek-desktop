@@ -34,7 +34,7 @@ cp -R build/windows/windows-amd64 build/Pulse
 
 ## 自动检查
 
-`.github/workflows/check.yml` 在 macOS 和 Windows 上跑 `go vet` 和 `go test -race`，并在 Windows 上启动冒烟版，用 `.github/shots.sh` 截主窗口和小面板，作为 artifact `windows-screenshots` 上传。
+`.github/workflows/check.yml` 在 macOS 和 Windows 上跑 `go vet` 和 `go test -race`，并在 Windows 上启动冒烟版，用 `.github/shots.sh` 截主窗口、小面板、浮窗和设置页，作为 artifact `windows-screenshots` 上传。
 
 ## 自动化驱动
 

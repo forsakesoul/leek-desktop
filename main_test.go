@@ -5,6 +5,7 @@ import (
 	"image"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -93,10 +94,18 @@ func noneRevealing(t *testing.T, where string, texts []string) {
 // another to their right. A colored word has them; the lone ones along the
 // edges of ClearType text, a column of each hue, do not count.
 func redOrGreen(img *image.RGBA) (n int) {
-	near := func(v uint8, want int) bool { return max(int(v)-want, want-int(v)) < 24 }
+	// Those of the default theme, light, which is what a Tester shows.
+	up, down := style.Hex(palettes["slate"][0].up), style.Hex(palettes["slate"][0].down)
+	near := func(a, b uint8) bool { return max(int(a)-int(b), int(b)-int(a)) < 16 } // the console accent, a teal, is 18 away
 	colored := func(x, y int) bool {
 		c := img.RGBAAt(x, y) // zero outside
-		return near(c.R, 0xd0) && near(c.G, 0x3b) && near(c.B, 0x2f) || near(c.R, 0x0a) && near(c.G, 0x8f) && near(c.B, 0x6a)
+		for _, want := range []style.Color{up, down} {
+			w := want
+			if near(c.R, w.R) && near(c.G, w.G) && near(c.B, w.B) {
+				return true
+			}
+		}
+		return false
 	}
 	b := img.Bounds()
 	for y := b.Min.Y; y < b.Max.Y; y++ {
@@ -113,7 +122,10 @@ func redOrGreen(img *image.RGBA) (n int) {
 func TestASmallColoredWordIsSeen(t *testing.T) {
 	for _, color := range []style.Color{colorUp, colorDown} {
 		for _, word := range []string{"+3", "−1", "涨"} {
-			tt := ui.NewTester(func() { ui.Text(word).Style(style.FontSize(11.5), style.TextColor(color)) }, 60, 30)
+			tt := ui.NewTester(func() {
+				ui.Current().SetThemes(themes(""))
+				ui.Text(word).Style(style.FontSize(11.5), style.TextColor(color))
+			}, 60, 30)
 			tt.Frame()
 			if redOrGreen(tt.Image()) == 0 {
 				t.Errorf("%q in %v is missed", word, color)
@@ -143,7 +155,7 @@ func TestVeiledShowsNothingOfMarkets(t *testing.T) {
 	}
 	a.edit.filter.Set("all")
 
-	// Holdings show as dots, and their dialog opens with empty fields.
+	// Holdings do not show at all, and their dialog opens with empty fields.
 	hold(a, "sh600519", 4321, 987.65)
 	hold(a, "110022", 4321, 987.65)
 	noAmounts := func(where string, tt *ui.Tester) {
@@ -154,8 +166,10 @@ func TestVeiledShowsNothingOfMarkets(t *testing.T) {
 				t.Errorf("%s gives away %q", where, text)
 			}
 		}
-		if !strings.Contains(strings.Join(tt.Texts(), " "), "•••") {
-			t.Errorf("%s: no holdings shown: %q", where, tt.Texts())
+		for _, text := range tt.Texts() {
+			if strings.Contains(text, "•") || strings.Contains(text, "Δ") || text == "Set capacity" || text == "Edit capacity" {
+				t.Errorf("%s hints at holdings: %q", where, text)
+			}
 		}
 	}
 	noAmounts("holdings", main)
@@ -187,7 +201,7 @@ func TestVeiledShowsNothingOfMarkets(t *testing.T) {
 			t.Errorf("a rule gives away %q", text)
 		}
 	}
-	if !main.HasText("latency above •••") {
+	if !main.HasText("latency above threshold") {
 		t.Errorf("rules: %q", main.Texts())
 	}
 	a.addRule("sh600519")
@@ -645,6 +659,8 @@ func TestTrayAwayFromMacOS(t *testing.T) {
 }
 
 func TestOptionShowsWhatIsReal(t *testing.T) {
+	defer func(mac bool) { look.Mac = mac }(look.Mac)
+	look.Mac = true
 	a := newTestApp(t)
 	for name, tt := range map[string]*ui.Tester{
 		"main":  ui.NewTester(a.mainView, 980, 600),
@@ -821,7 +837,7 @@ func TestFailedSeriesKeepsTheLast(t *testing.T) {
 	q.Time = now.Add(2 * time.Hour)
 	today["sh600519"] = q
 	a.prices.Set(today)
-	for after, want := range map[time.Duration]bool{5 * time.Minute: false, 30 * time.Minute: false, 45 * time.Minute: true, 24 * time.Hour: true} {
+	for after, want := range map[time.Duration]bool{5 * time.Minute: false, 30 * time.Minute: false, 45 * time.Minute: true, 24 * time.Hour: false} {
 		if due := a.seriesDue("sh600519", now.Add(after)); due != want {
 			t.Errorf("%v later: due %v", after, due)
 		}
@@ -941,7 +957,7 @@ func TestHidingBringsBackWhatWasOpen(t *testing.T) {
 	on(func() {
 		a.ready()
 		a.open()
-		a.toggle()
+		a.togglePanel()
 	})
 	defer on(func() {
 		a.timer.Stop()
@@ -980,4 +996,288 @@ func TestHidingBringsBackWhatWasOpen(t *testing.T) {
 			t.Errorf("plain title %q", a.title())
 		}
 	})
+}
+
+// With a series of an earlier day to show, the first request of a day waits
+// for the open and a quote of that day.
+func TestTheFirstRequestWaitsForTheOpen(t *testing.T) {
+	a := newTestApp(t)
+	at := func(day, hour, minute int) time.Time { // in China
+		return time.Date(2026, 12, day, hour-8, minute, 0, 0, time.UTC)
+	}
+	due := func(when time.Time, traded time.Time) bool {
+		prices := maps.Clone(a.prices.Peek())
+		q := prices["sh600519"]
+		q.Time = traded
+		prices["sh600519"] = q
+		a.prices.Set(prices)
+		return a.seriesDue("sh600519", when)
+	}
+	a.minutes.Codes = map[string]fetched{}
+	a.minutes.Series = map[string]quote.Series{}
+	if !due(at(25, 0, 5), at(24, 15, 0)) {
+		t.Error("nothing to show, and not asked for")
+	}
+	a.minutes.Series["sh600519"] = quote.Series{Date: "20261224", Prices: []float64{1, 2}}
+	a.minutes.Codes["sh600519"] = fetched{Day: "20261224", Done: true, Tries: 1}
+	for _, c := range []struct {
+		when, traded time.Time
+		want         bool
+	}{
+		{at(25, 0, 5), at(24, 15, 0), false},
+		{at(25, 9, 40), at(24, 15, 0), false}, // a holiday
+		{at(25, 9, 20), at(25, 9, 20), false}, // before the open
+		{at(25, 9, 31), at(25, 9, 31), true},
+	} {
+		if got := due(c.when, c.traded); got != c.want {
+			t.Errorf("at %v, traded %v: due %v", c.when, c.traded, got)
+		}
+	}
+}
+
+func TestPlacingKeepsThePanelOnADisplay(t *testing.T) {
+	laptop, external := mygo.Rectangle{X: 0, Y: 30, Width: 1512, Height: 950}, mygo.Rectangle{X: -2560, Y: -458, Width: 2560, Height: 1440}
+	box := func(x, y int) mygo.Rectangle { return mygo.Rectangle{X: x, Y: y, Width: 220, Height: 200} }
+	both := []mygo.Rectangle{laptop, external}
+	for name, c := range map[string]struct {
+		at, want mygo.Rectangle
+		areas    []mygo.Rectangle
+	}{
+		"inside":           {box(100, 100), box(100, 100), both},
+		"on the other":     {box(-900, -200), box(-900, -200), both},
+		"unplugged":        {box(-900, -200), box(0, 30), []mygo.Rectangle{laptop}},
+		"over an edge":     {box(1400, 900), box(1292, 780), both},
+		"far from all":     {box(5000, 5000), box(1292, 780), both},
+		"no display known": {box(5000, 5000), box(5000, 5000), nil},
+	} {
+		if got := placeFloat(c.at, c.areas); got != c.want {
+			t.Errorf("%s: %+v, want %+v", name, got, c.want)
+		}
+	}
+}
+
+// running starts an app on the fake desktop, and returns how to run on its
+// main thread.
+func running(t *testing.T, a *app) func(func()) {
+	a.onMain = mygo.RunOnMain
+	on := func(f func()) {
+		done := make(chan struct{})
+		mygo.RunOnMain(func() { f(); close(done) })
+		<-done
+	}
+	on(a.ready)
+	t.Cleanup(func() {
+		on(func() {
+			a.closeFloat()
+			if a.panel != nil {
+				a.panel.Close()
+			}
+			a.timer.Stop()
+			mygo.GlobalShortcut.UnregisterAll()
+			a.tray.Destroy()
+		})
+	})
+	return on
+}
+
+func TestCallingUpAndHiding(t *testing.T) {
+	a := newTestApp(t)
+	on := running(t, a)
+	check := func(step string, panel, float, window, hidden bool) {
+		t.Helper()
+		on(func() {
+			t.Helper()
+			seen := a.window != nil && a.window.IsVisible()
+			if (a.panel != nil) != panel || (a.float != nil) != float || seen != window || a.hidden != hidden {
+				t.Errorf("%s: panel %v, float %v, window %v, hidden %v", step, a.panel != nil, a.float != nil, seen, a.hidden)
+			}
+			if a.hidden && a.title() != "" {
+				t.Errorf("%s: title %q", step, a.title())
+			}
+		})
+	}
+	if !mygo.GlobalShortcut.IsRegistered(showKey) {
+		t.Fatal("no shortcut to call it up")
+	}
+	on(a.summon)
+	check("unpinned", true, false, false, false)
+	on(a.summon)
+	check("again", false, false, false, false)
+	on(func() { a.setPinned(true, false) })
+	check("pinned", false, true, false, false)
+	on(a.summon)
+	check("put away", false, false, false, false)
+	on(a.summon)
+	on(a.open)
+	check("called up", false, true, true, false)
+	on(a.toggleHidden)
+	check("hidden", false, false, false, true)
+	on(a.toggleHidden)
+	check("as it was", false, true, true, false)
+	on(a.toggleHidden)
+	on(a.summon)
+	check("from hidden, without the window", false, true, false, false)
+	on(func() { a.setPinned(false, true) })
+	check("unpinned by its pin", true, false, false, false)
+	on(func() { a.window.Close() })
+}
+
+// Only a pinned panel that was on screen comes back with the app, and nothing
+// does after everything was hidden.
+func TestWhatARestartBringsBack(t *testing.T) {
+	for name, c := range map[string]struct {
+		leave         func(a *app)
+		float, hidden bool
+	}{
+		"left up":   {func(a *app) {}, true, false},
+		"put away":  {(*app).summon, false, false},
+		"hidden":    {(*app).toggleHidden, false, true},
+		"unpinned":  {func(a *app) { a.setPinned(false, false) }, false, false},
+		"called up": {func(a *app) { a.toggleHidden(); a.summon() }, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestApp(t)
+			on := running(t, a)
+			on(func() { a.setPinned(true, false); c.leave(a); a.keepFloat(); a.closeFloat() })
+			var again *app
+			on(func() {
+				a.tray.Destroy()
+				mygo.GlobalShortcut.UnregisterAll()
+				again = newApp(a.quotes, store.Open(a.data.Dir()))
+			})
+			after := running(t, again)
+			after(func() {
+				if (again.float != nil) != c.float || again.hidden != c.hidden {
+					t.Errorf("float %v, hidden %v", again.float != nil, again.hidden)
+				}
+			})
+			if name != "hidden" {
+				return
+			}
+			after(again.toggleHidden)
+			after(func() {
+				if again.float == nil {
+					t.Error("the hide shortcut does not bring the panel back")
+				}
+			})
+		})
+	}
+}
+
+func TestTheFloatingPanel(t *testing.T) {
+	a := newTestApp(t)
+	hold(a, "sh600519", 4321, 987.65)
+	tt := ui.NewTester(a.floatView, floatWidth, float32(floatHeight(len(a.data.Codes()))))
+	check := func() {
+		t.Helper()
+		tt.Frame()
+		noneRevealing(t, "floating panel", tt.Texts())
+		for _, text := range tt.Texts() {
+			if strings.Contains(text, "1,531") || strings.Contains(text, "4,321") || strings.Contains(text, "987") {
+				t.Errorf("shows %q", text)
+			}
+		}
+		if n := redOrGreen(tt.Image()); n > 0 {
+			t.Errorf("%d red or green pixels", n)
+		}
+	}
+	check()
+	if !tt.HasText("core/gzmt") || !tt.HasText("+0.31%") {
+		t.Errorf("rows: %q", tt.Texts())
+	}
+	tt.HoldModifiers(ui.Alt) // it has no peek
+	check()
+	a.data.Plain = true
+	a.saved.Set(a.data.Clone())
+	tt.Frame()
+	if !tt.HasText("1,531.44") || redOrGreen(tt.Image()) == 0 {
+		t.Errorf("plain: %q", tt.Texts())
+	}
+}
+
+func TestThemesAreReadable(t *testing.T) {
+	light := func(hex string) float64 {
+		c := style.Hex(hex)
+		part := func(v uint8) float64 {
+			f := float64(v) / 255
+			if f <= .04045 {
+				return f / 12.92
+			}
+			return math.Pow((f+.055)/1.055, 2.4)
+		}
+		return .2126*part(c.R) + .7152*part(c.G) + .0722*part(c.B)
+	}
+	check := func(name, text, on string) {
+		a, b := light(text), light(on)
+		if ratio := (max(a, b) + .05) / (min(a, b) + .05); ratio < 4.5 {
+			t.Errorf("%s: %s on %s is %.2f", name, text, on, ratio)
+		}
+	}
+	for _, name := range themeNames {
+		for i, p := range palettes[name] {
+			where := name + []string{" light", " dark"}[i]
+			for _, text := range []string{p.ink, p.ink2, p.acc, p.up, p.down} {
+				for _, on := range []string{p.win, p.side, p.sel} {
+					check(where, text, on)
+				}
+			}
+			check(where+", on the accent", p.win, p.acc)
+			if i == 1 {
+				check(where+", segment taken", p.ink, p.on)
+			}
+		}
+	}
+}
+
+func TestNoPeekAwayFromMacOS(t *testing.T) {
+	defer func(mac bool) { look.Mac = mac }(look.Mac)
+	look.Mac = false
+	a := newTestApp(t)
+	tt := ui.NewTester(a.mainView, 980, 600)
+	tt.HoldModifiers(ui.Alt)
+	tt.Frame()
+	noneRevealing(t, "with Alt held", tt.Texts())
+}
+
+// The theme and light or dark take effect before Done.
+func TestAThemeTakesEffectAtOnce(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.mainView, 980, 800)
+	a.openSettings()
+	tt.Advance(time.Second)
+	for _, choice := range []string{"Graphite", "Dark"} {
+		if err := tt.Click(choice); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Advance(time.Second)
+	}
+	if kept := store.Open(a.data.Dir()); kept.Theme != "graphite" || kept.Mode != "dark" {
+		t.Errorf("kept %+v", kept.Data)
+	}
+	a.data.Mode = ""
+	a.applyMode()
+}
+
+// So do the panel, its opacity and opening at login.
+func TestThePanelSettingsTakeEffectAtOnce(t *testing.T) {
+	a := newTestApp(t)
+	done := make(chan struct{})
+	mygo.RunOnMain(func() {
+		defer close(done)
+		a.setPinned(true, false)
+		a.setFade(0)
+		a.write() // what the pause after a drag does
+		a.edit.atLogin.Set(true)
+		a.setOpenAtLogin()
+		if a.float == nil || a.opacity() != 1 || !mygo.App.OpenAtLogin() || !a.edit.atLogin.Peek() {
+			t.Error("not in effect")
+		}
+		a.edit.atLogin.Set(false)
+		a.setOpenAtLogin()
+		a.closeFloat()
+	})
+	<-done
+	if kept := store.Open(a.data.Dir()); !kept.Pinned || kept.Faded() != 0 {
+		t.Errorf("kept %+v", kept.Data)
+	}
 }

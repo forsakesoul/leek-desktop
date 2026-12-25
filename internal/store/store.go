@@ -56,9 +56,29 @@ type Data struct {
 	Unprotected bool   `json:"unprotected,omitempty"` // shows in screenshots
 	HideKey     string `json:"hideKey,omitempty"`
 	LookKey     string `json:"lookKey,omitempty"`
+	ShowKey     string `json:"showKey,omitempty"`
+	Theme       string `json:"theme,omitempty"`
+	Mode        string `json:"mode,omitempty"` // "light", "dark" or the system's
+	Pinned      bool   `json:"pinned,omitempty"`
+	// Fade is how much of the floating panel shows through, in percent. A
+	// pointer: 0 is solid, and none is the default.
+	Fade *int `json:"fade,omitempty"`
 	// Holdings is by code: one for a fund listed in several groups.
 	Holdings map[string]Holding `json:"holdings,omitempty"`
 	Alerts   Alerts             `json:"alerts,omitzero"`
+}
+
+const (
+	DefaultFade = 20
+	MaxFade     = 60
+)
+
+// Faded is Fade within its range.
+func (d Data) Faded() int {
+	if d.Fade == nil {
+		return DefaultFade
+	}
+	return min(max(*d.Fade, 0), MaxFade)
 }
 
 // Holding is what is owned of a stock or a fund.

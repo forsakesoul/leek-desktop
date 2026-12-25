@@ -50,6 +50,11 @@ type Words struct {
 	ToggleLook, HideAll, OpenPanel, NotFound                               string
 	Holding, Quantity, Cost, Worth, Today, TotalGain                       string
 	AddHolding, EditHolding, ClearHolding                                  string
+	// The settings and the floating panel.
+	LookSection, View, ColorMode, Auto, Light, Dark, Theme     string
+	Floating, KeepOnTop, KeepOnTopNote, Unpin                  string
+	Opacity, OpacityNote, Shortcuts, ShowKey, General, AtLogin string
+	Themes                                                     [4]string // in the order offered
 }
 
 var plainWords = Words{
@@ -60,10 +65,14 @@ var plainWords = Words{
 	Pin: "放菜单栏", Pinned: "已在菜单栏", Rename: "改别名", Remove: "删除", MoveUp: "上移", MoveDown: "下移", DeleteGroup: "删除分组",
 	Cancel: "取消", Confirm: "确认删除", Save: "保存", Close: "关闭", Done: "完成",
 	Alias: "别名", AliasHint: "伪装时显示，只能用字母和数字", GroupName: "分组名", Sidebar: "分类", List: "行情列表", Detail: "详情", Categories: "行情",
-	Appearance: "外观", Veiled: "伪装", Real: "看盘", Protect: "尽量不出现在截屏里", HideKey: "全部隐藏", LookKey: "切换外观",
+	Appearance: "外观", Veiled: "伪装", Real: "看盘", Protect: "尽量不出现在截屏里", HideKey: "全部隐藏", LookKey: "切换伪装 / 看盘",
 	ToggleLook: "切换外观", HideAll: "全部隐藏", OpenPanel: "打开面板", NotFound: "没有找到支持的代码",
 	Holding: "持仓", Quantity: "数量", Cost: "成本价", Worth: "市值", Today: "今日盈亏", TotalGain: "累计盈亏",
 	AddHolding: "录入持仓", EditHolding: "编辑持仓", ClearHolding: "清除持仓",
+	LookSection: "外观", View: "显示", ColorMode: "深浅", Auto: "跟随系统", Light: "浅色", Dark: "深色", Theme: "主题",
+	Floating: "浮窗", KeepOnTop: "固定在最前面", KeepOnTopNote: "切换桌面和全屏时也在", Unpin: "取消固定",
+	Opacity: "不透明度", OpacityNote: "鼠标停上去会恢复清晰", Shortcuts: "快捷键", ShowKey: "显示 / 收起浮窗", General: "通用", AtLogin: "开机自动启动",
+	Themes: [4]string{"蓝灰", "石墨", "纸墨", "终端"},
 }
 
 var veiledWords = Words{
@@ -74,10 +83,14 @@ var veiledWords = Words{
 	Pin: "Pin to menu bar", Pinned: "Pinned", Rename: "Rename", Remove: "Remove", MoveUp: "Move up", MoveDown: "Move down", DeleteGroup: "Delete group",
 	Cancel: "Cancel", Confirm: "Confirm", Save: "Save", Close: "Close", Done: "Done",
 	Alias: "Alias", AliasHint: "Letters and digits", GroupName: "Group name", Sidebar: "Views", List: "Services", Detail: "Details", Categories: "Status",
-	Appearance: "Appearance", Veiled: "Quiet", Real: "Detail", Protect: "Try to stay out of captures", HideKey: "Hide everything", LookKey: "Switch appearance",
+	Appearance: "Appearance", Veiled: "Quiet", Real: "Detail", Protect: "Try to stay out of captures", HideKey: "Hide all", LookKey: "Switch view",
 	ToggleLook: "Switch appearance", HideAll: "Hide everything", OpenPanel: "Open panel", NotFound: "No such service",
 	Holding: "Capacity", Quantity: "Units", Cost: "Base", Worth: "Load", Today: "Δ 24h", TotalGain: "Δ all",
 	AddHolding: "Set capacity", EditHolding: "Edit capacity", ClearHolding: "Clear capacity",
+	LookSection: "Appearance", View: "View", ColorMode: "Color mode", Auto: "Auto", Light: "Light", Dark: "Dark", Theme: "Theme",
+	Floating: "Floating panel", KeepOnTop: "Keep on top", KeepOnTopNote: "Also over full-screen apps", Unpin: "Unpin",
+	Opacity: "Opacity", OpacityNote: "Solid under the pointer", Shortcuts: "Shortcuts", ShowKey: "Show or hide panel", General: "General", AtLogin: "Open at login",
+	Themes: [4]string{"Slate", "Graphite", "Paper", "Console"},
 }
 
 // Mac is whether this is macOS, which names some things differently.
@@ -90,6 +103,8 @@ func (l Look) Words() Words {
 	}
 	if !Mac {
 		w.Pin, w.Pinned = l.pick("放托盘", "Pin to tray"), l.pick("已在托盘", "Pinned")
+		// Windows has no way to put a window on every desktop.
+		w.KeepOnTopNote = l.pick("盖在其他窗口上面", "Above other windows")
 	}
 	return w
 }
@@ -406,6 +421,17 @@ func (l Look) Error(err error) string {
 // NotSaved is a failure to write the data file.
 func (l Look) NotSaved(err error) string {
 	return l.pick("保存失败："+err.Error(), "could not write the config file")
+}
+
+// ProtectNote says what staying out of captures does not promise.
+func (l Look) ProtectNote(hideKey string) string {
+	return l.pick("不保证有效，共享屏幕前请按 "+hideKey, "Not guaranteed. Press "+hideKey+" before sharing")
+}
+
+// LoginFailed is why opening at login is not as asked: the system may want
+// the user to allow it.
+func (l Look) LoginFailed(err error) string {
+	return l.pick("开机启动没有设置成功："+err.Error(), "Allow it in the system's login items, then try again")
 }
 
 // Taken is a global shortcut that could not be registered.

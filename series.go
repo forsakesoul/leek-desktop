@@ -39,7 +39,9 @@ func tradingDay(code string, at time.Time) string {
 }
 
 // seriesDue reports whether to ask for the series of code: once a trading
-// day, and once more after the open if that did not bring today's.
+// day, and once more after the open if that did not bring today's. With one
+// of an earlier day to show, the first waits for the open too: a panel that
+// stays up would spend both tries around midnight.
 func (a *app) seriesDue(code string, now time.Time) bool {
 	if !quote.HasMinutes(code) || a.fetching[code] || now.Before(a.minutes.Until) {
 		return false
@@ -47,7 +49,9 @@ func (a *app) seriesDue(code string, now time.Time) bool {
 	f, today := a.minutes.Codes[code], tradingDay(code, now)
 	switch {
 	case f.Day != today:
-		return true
+		if len(a.minutes.Series[code].Prices) == 0 {
+			return true
+		}
 	case f.Done || f.Tries >= seriesTries || now.Sub(f.At) < seriesRetry:
 		return false
 	}
@@ -58,7 +62,7 @@ func (a *app) seriesDue(code string, now time.Time) bool {
 
 // fetchSeries asks for the sparklines while something shows them.
 func (a *app) fetchSeries() {
-	if a.panel == nil && (a.window == nil || a.hidden) {
+	if a.panel == nil && a.float == nil && (a.window == nil || a.hidden) {
 		return
 	}
 	now := time.Now()

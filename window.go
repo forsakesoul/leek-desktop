@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,7 +69,13 @@ type editor struct {
 
 	settings         *ui.Signal[bool]
 	appearance       *ui.Signal[int]
+	mode             *ui.Signal[int]
 	protect          *ui.Signal[bool]
+	pinned           *ui.Signal[bool]
+	opacity          *ui.Signal[float64] // in percent
+	atLogin          *ui.Signal[bool]    // the system's, not kept here
+	loginNote        *ui.Signal[say]
+	showKey          *ui.Signal[ui.KeyShortcut]
 	hideKey, lookKey *ui.Signal[ui.KeyShortcut]
 }
 
@@ -85,7 +92,9 @@ func newEditor() editor {
 		holdingNote: ui.NewSignalFunc(say(nil), nil),
 		asking:      ui.NewSignal(false), naming: ui.NewSignal(false), name: ui.NewSignal(""),
 		settings: ui.NewSignal(false), appearance: ui.NewSignal(0), protect: ui.NewSignal(true),
-		hideKey: ui.NewSignal(ui.KeyShortcut{}), lookKey: ui.NewSignal(ui.KeyShortcut{}),
+		hideKey: ui.NewSignal(ui.KeyShortcut{}), lookKey: ui.NewSignal(ui.KeyShortcut{}), showKey: ui.NewSignal(ui.KeyShortcut{}),
+		mode: ui.NewSignal(0), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false),
+		loginNote: ui.NewSignalFunc(say(nil), nil),
 	}
 }
 
@@ -291,6 +300,13 @@ func (a *app) summary() pnl.Summary {
 // totals is the two sums, when there is anything held.
 func (a *app) totals(l look.Look) {
 	ui.Dynamic(func() {
+		if l.Veiled {
+			data := a.saved.Get()
+			ui.Row().Style(s.Padding(0, 18, 8)).Children(func() {
+				ui.Text(l.Words().All+" "+strconv.Itoa(len(data.Codes()))).Style(digits, s.FontWeight(s.Semibold))
+			})
+			return
+		}
 		if len(a.saved.Get().Holdings) == 0 {
 			return
 		}
@@ -311,7 +327,7 @@ func (a *app) totals(l look.Look) {
 
 // holdingOf is the holding of the detail.
 func (a *app) holdingOf(l look.Look, code string) {
-	if !quote.Holdable(code) {
+	if l.Veiled || !quote.Holdable(code) {
 		return
 	}
 	w := l.Words()
@@ -490,8 +506,15 @@ func (a *app) openSettings() {
 	e.alerting.Set(!a.data.Alerts.Off)
 	hide, _ := ui.ParseKeyShortcut(keyOr(a.data.HideKey, hideKey))
 	toggle, _ := ui.ParseKeyShortcut(keyOr(a.data.LookKey, lookKey))
+	show, _ := ui.ParseKeyShortcut(keyOr(a.data.ShowKey, showKey))
 	e.hideKey.Set(hide)
 	e.lookKey.Set(toggle)
+	e.showKey.Set(show)
+	e.mode.Set(max(0, slices.Index(modes, a.data.Mode)))
+	e.pinned.Set(a.data.Pinned)
+	e.opacity.Set(float64(100 - a.data.Faded()))
+	e.atLogin.Set(mygo.App.OpenAtLogin())
+	e.loginNote.Set(nil)
 	e.settings.Set(true)
 }
 
@@ -506,6 +529,7 @@ func (a *app) applySettings() {
 		d.Hint = d.Hint && plain == d.Plain
 		d.Plain = plain
 		d.Unprotected = !e.protect.Peek()
+		d.ShowKey = e.showKey.Peek().Accelerator()
 		d.HideKey = e.hideKey.Peek().Accelerator()
 		d.LookKey = e.lookKey.Peek().Accelerator()
 		return nil
@@ -518,6 +542,121 @@ func (a *app) applySettings() {
 	if a.tray != nil {
 		a.registerShortcuts()
 	}
+}
+
+// modes are the choices of light and dark, the system's first.
+var modes = []string{"", "light", "dark"}
+
+// setOpenAtLogin asks the system, and shows what it says, not what was asked.
+func (a *app) setOpenAtLogin() {
+	e := &a.edit
+	err := mygo.App.SetOpenAtLogin(e.atLogin.Peek())
+	e.atLogin.Set(mygo.App.OpenAtLogin())
+	if err != nil {
+		e.loginNote.Set(func(l look.Look) string { return l.LoginFailed(err) })
+		return
+	}
+	e.loginNote.Set(nil)
+}
+
+// settingsDialog groups the settings. The theme, light or dark, the panel and
+// opening at login take effect as they are set; the rest on Done.
+func (a *app) settingsDialog(l look.Look) {
+	e := &a.edit
+	w := l.Words()
+	ui.Dialog(e.settings, func(panel ui.Element) {
+		panel.Label(w.Settings).Style(s.Width(380), s.Gap(12))
+		ui.Text(w.Settings).Style(s.FontWeight(s.Semibold))
+		// The rest of the window's height, around the title and the buttons.
+		tall := max(320, ui.Current().Size().Peek().Height-170)
+		ui.ScrollView().Label(w.Settings).Style(s.MaxHeight(tall)).Children(func() {
+			ui.Column().Style(s.Gap(10), s.Padding(0, 8, 0, 0)).Children(func() {
+				heading := func(text string) {
+					ui.Text(text).Style(muted, s.FontWeight(s.Medium), s.Padding(6, 0, 0))
+				}
+				row := func(label, note string, control func()) {
+					ui.Row().Style(across, s.Justify(s.SpaceBetween), s.Shrink(0)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							ui.Text(label)
+							if note != "" {
+								ui.Text(note).Style(muted)
+							}
+						})
+						control()
+					})
+				}
+				heading(w.LookSection)
+				row(w.View, "", func() { ui.Segmented(e.appearance, w.Veiled, w.Real).Label(w.View) })
+				row(w.ColorMode, "", func() {
+					ui.Segmented(e.mode, w.Auto, w.Light, w.Dark).Label(w.ColorMode).OnChange(func() {
+						a.save(func(d *store.Data) error { d.Mode = modes[e.mode.Peek()]; return nil })
+						a.applyMode()
+					})
+				})
+				ui.Text(w.Theme)
+				ui.Dynamic(func() { a.themeCards(w) })
+				heading(w.Floating)
+				row(w.KeepOnTop, w.KeepOnTopNote, func() {
+					ui.Switch(e.pinned, "").Label(w.KeepOnTop).OnChange(func() { a.setPinned(e.pinned.Peek(), false) })
+				})
+				row(w.Opacity, w.OpacityNote, func() {
+					ui.Slider(e.opacity, 100-store.MaxFade, 100).Label(w.Opacity).Style(s.Width(110)).OnChange(func() {
+						e.opacity.Set(math.Round(e.opacity.Peek()/5) * 5)
+						a.setFade(100 - int(e.opacity.Peek()))
+					})
+					ui.Dynamic(func() {
+						ui.Text(strconv.Itoa(int(e.opacity.Get()))+"%").Style(digits, s.Width(38), s.TextAlign(s.End))
+					})
+				})
+				heading(w.Shortcuts)
+				row(w.ShowKey, "", func() { ui.ShortcutRecorder(e.showKey).Label(w.ShowKey) })
+				row(w.HideKey, "", func() { ui.ShortcutRecorder(e.hideKey).Label(w.HideKey) })
+				row(w.LookKey, "", func() { ui.ShortcutRecorder(e.lookKey).Label(w.LookKey) })
+				heading(w.General)
+				hide, _ := ui.ParseKeyShortcut(keyOr(a.saved.Peek().HideKey, hideKey))
+				row(w.Protect, l.ProtectNote(hide.String()), func() { ui.Switch(e.protect, "").Label(w.Protect) })
+				row(w.AtLogin, "", func() { ui.Switch(e.atLogin, "").Label(w.AtLogin).OnChange(a.setOpenAtLogin) })
+				ui.Dynamic(func() {
+					if n := e.loginNote.Get(); n != nil {
+						ui.Text(n(l)).Style(muted)
+					}
+				})
+				row(l.AlertRules(), "", func() { ui.Switch(e.alerting, "").Label(l.AlertRules()) })
+				ui.Row().Children(func() {
+					ui.Button(l.ImportEntry()).Key("open-import").OnClick(a.openImport).Style(small)
+				})
+				a.comparison(l)
+			})
+		})
+		ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+			ui.Button(w.Cancel).OnClick(func() { e.settings.Set(false) })
+			ui.Button(w.Done).Key("done").OnClick(a.applySettings)
+		})
+	})
+}
+
+// themeCards are the themes, each a swatch of its own colors and a name.
+func (a *app) themeCards(w look.Words) {
+	chosen := themeName(a.saved.Get().Theme)
+	ui.Row().Style(s.Gap(8), s.Shrink(0)).Children(func() {
+		for i, name := range themeNames {
+			card := ui.ButtonBase().Key("theme-"+name).Label(w.Themes[i]).Checked(name == chosen).
+				Style(s.Direction(s.Vertical), s.Align(s.Center), s.Gap(4), s.Padding(5), s.Grow(1), s.Width(0), s.Radius(7), s.BorderWidth(1.5), s.BorderColor(colorLine))
+			if name == chosen {
+				card.Style(s.BorderColor(colorAccent))
+			}
+			card.Children(func() {
+				p := palettes[name]
+				ui.Row().Style(s.Width(s.Fill), s.Height(18), s.Radius(3), s.Overflow(s.Clip)).Children(func() {
+					for _, c := range []string{p[0].win, p[0].acc, p[1].win} {
+						ui.Box().Style(s.Grow(1), s.Height(s.Fill), s.Background(s.Hex(c)))
+					}
+				})
+				ui.Text(w.Themes[i]).Style(s.FontSize(11.5))
+			})
+			card.OnClick(func() { a.save(func(d *store.Data) error { d.Theme = name; return nil }) })
+		}
+	})
 }
 
 // openImport previews VS Code's own settings file, or has one picked.
@@ -754,7 +893,7 @@ func (a *app) items(l look.Look, filter string) func() []item {
 		sum := a.summary()
 		var out []item
 		for _, c := range shown(data, filter) {
-			it := item{Code: c, Row: l.Row(quoteOf(prices, c), data.Aliases[c]), Pinned: c == data.MenuBar, Owned: len(data.Holdings) > 0}
+			it := item{Code: c, Row: l.Row(quoteOf(prices, c), data.Aliases[c]), Pinned: c == data.MenuBar, Owned: !l.Veiled && len(data.Holdings) > 0}
 			if p := series[c].Prices; len(p) > 0 {
 				it.Points, it.Last = len(p), p[len(p)-1]
 			}
@@ -788,7 +927,7 @@ func (a *app) list(l look.Look, filter string) {
 	ui.Column().Style(s.Padding(5, 0)).Children(func() {
 		ui.Dynamic(func() {
 			var gain func()
-			if len(a.saved.Get().Holdings) > 0 {
+			if !l.Veiled && len(a.saved.Get().Holdings) > 0 {
 				gain = head(w.Today)
 			}
 			a.columns(head(w.Name), head(w.Trend), head(w.Price), head(w.Change), gain)
@@ -826,7 +965,7 @@ func (a *app) list(l look.Look, filter string) {
 				ui.Text(it.Row.Change).Style(digits, s.NoWrap(true), s.TextColor(toned(it.Row.Tone)))
 			}, gain)
 		})
-	}).Select(a.edit.selected).RowLabel(func(it item) string {
+	}).SelectionColor(colorSel).Select(a.edit.selected).RowLabel(func(it item) string {
 		return it.Row.Name + " " + it.Row.Price + " " + it.Row.Change
 	}).Reorder(func(rows []int, to int) { a.move(filter, rows, to) }).
 		Label(w.List).Style(s.Grow(1), s.MinHeight(0))
@@ -983,33 +1122,12 @@ func (a *app) dialogs(l look.Look) {
 		})
 	})
 	a.ruleDialog(l)
-	ui.Dialog(e.settings, func(panel ui.Element) {
-		panel.Label(w.Settings).Style(s.Width(360), s.Gap(12))
-		ui.Text(w.Settings).Style(s.FontWeight(s.Semibold))
-		row := func(label string, control func()) {
-			ui.Row().Style(across, s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text(label)
-				control()
-			})
-		}
-		row(w.Appearance, func() { ui.Segmented(e.appearance, w.Veiled, w.Real).Label(w.Appearance) })
-		row(w.Protect, func() { ui.Switch(e.protect, "").Label(w.Protect) })
-		a.comparison(l)
-		row(l.AlertRules(), func() { ui.Switch(e.alerting, "").Label(l.AlertRules()) })
-		row(w.HideKey, func() { ui.ShortcutRecorder(e.hideKey).Label(w.HideKey) })
-		row(w.LookKey, func() { ui.ShortcutRecorder(e.lookKey).Label(w.LookKey) })
-		ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
-			ui.Button(l.ImportEntry()).Key("open-import").OnClick(a.openImport)
-			ui.Spacer()
-			ui.Button(w.Cancel).OnClick(func() { e.settings.Set(false) })
-			ui.Button(w.Done).Key("done").OnClick(a.applySettings)
-		})
-	})
+	a.settingsDialog(l)
 }
 
 func (a *app) mainView() {
 	c := ui.Current()
-	c.SetThemes(themes())
+	a.useTheme(c)
 	e := &a.edit
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Dynamic(func() {

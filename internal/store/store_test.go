@@ -186,3 +186,28 @@ func TestMissingFileOffersTheBackup(t *testing.T) {
 		t.Error("offered to go back from a newer version")
 	}
 }
+
+func TestSettingsOfTheLooks(t *testing.T) {
+	for body, want := range map[string]int{
+		`{"version":4}`:            DefaultFade,
+		`{"version":4,"fade":0}`:   0, // solid, not missing
+		`{"version":4,"fade":35}`:  35,
+		`{"version":4,"fade":99}`:  MaxFade,
+		`{"version":4,"fade":-10}`: 0,
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "data.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := Open(dir)
+		if s.Broken != nil || s.Faded() != want {
+			t.Errorf("%s: %d, %v", body, s.Faded(), s.Broken)
+		}
+		if err := s.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if again := Open(dir); again.Faded() != want {
+			t.Errorf("%s saved: %d", body, again.Faded())
+		}
+	}
+}

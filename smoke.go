@@ -5,7 +5,7 @@
 // seconds, "off" refuses everything and "drop" does after 15 seconds. SIGUSR1 closes the main window, which
 // automation cannot, SIGUSR2 narrows it and SIGHUP does what the
 // hide shortcut does; Windows has none of these. LEEK_SHOTS=dir pictures
-// the main window and the panel into dir, then quits. LEEK_THEME=light or dark overrides the system's.
+// the windows and the settings into dir, then quits. LEEK_THEME=light or dark overrides the system's.
 // Build with -tags smoke.
 package main
 
@@ -49,8 +49,8 @@ func init() {
 	focusable = false
 	if mode := os.Getenv("LEEK_THEME"); mode != "" {
 		both := themes
-		themes = func() (*ui.Theme, *ui.Theme) {
-			light, dark := both()
+		themes = func(name string) (*ui.Theme, *ui.Theme) {
+			light, dark := both(name)
 			if mode == "dark" {
 				return dark, dark
 			}
@@ -76,14 +76,24 @@ func shoot(a *app, dir string) {
 		<-done
 	}
 	time.Sleep(3 * time.Second)
-	onMain(func() { a.open(); a.toggle() })
+	onMain(func() {
+		a.open()
+		// The built-in display, where there is one, pictures at two pixels a point.
+		for _, d := range mygo.Screen.Displays() {
+			if d.Internal {
+				a.window.SetPosition(d.WorkArea.X+40, d.WorkArea.Y+40)
+			}
+		}
+		a.togglePanel()
+	})
 	time.Sleep(12 * time.Second) // for the quotes, if any come
-	windows := map[string]*mygo.Window{}
-	onMain(func() { windows["main"], windows["panel"] = a.window, a.panel })
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Fatal(err)
 	}
-	for name, w := range windows {
+	capture := func(name string, w *mygo.Window) {
+		if w == nil {
+			return // nothing is pinned in this run
+		}
 		png, err := w.CapturePage()
 		if err == nil {
 			err = os.WriteFile(filepath.Join(dir, name+".png"), png, 0o600)
@@ -92,5 +102,13 @@ func shoot(a *app, dir string) {
 			log.Fatal(name, ": ", err)
 		}
 	}
+	var main, panel, float *mygo.Window
+	onMain(func() { main, panel, float = a.window, a.panel, a.float })
+	capture("main", main)
+	capture("panel", panel)
+	capture("float", float)
+	onMain(func() { a.openSettings(); a.wake() })
+	time.Sleep(2 * time.Second) // for the dialog to have faded in
+	capture("settings", main)
 	mygo.App.Quit()
 }

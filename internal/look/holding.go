@@ -6,8 +6,9 @@ import (
 	"leek-desktop/internal/pnl"
 )
 
-// Every amount of what is owned is dots while veiled.
-const hidden = "•••"
+// Nothing of what is owned is shown while veiled, not even that it is there:
+// the views leave it out, and these are empty should one ask.
+const hidden = ""
 
 // Amount is a quantity, a cost or a value: decimals places at most 4.
 func (l Look) Amount(v float64, decimals int) string {
@@ -32,8 +33,7 @@ func (l Look) Own(v float64) string {
 	return number(v, decimals)
 }
 
-// In marks an amount that is not in yuan with its currency. Veiled it is
-// dots, which a currency would give something to.
+// In marks an amount that is not in yuan with its currency, never veiled.
 func (l Look) In(amount, currency string) string {
 	if l.Veiled || currency == "" || currency == "CNY" {
 		return amount

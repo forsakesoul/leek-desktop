@@ -1,8 +1,6 @@
 package look
 
 import (
-	"strings"
-
 	"leek-desktop/internal/quote"
 	"leek-desktop/internal/store"
 )
@@ -58,10 +56,10 @@ func (l Look) subject(r store.Rule) string {
 	return kind + " " + way
 }
 
-// Rule is one rule as listed. Its target is dots while veiled.
+// Rule is one rule as listed. Veiled its target is not said.
 func (l Look) Rule(r store.Rule) string {
 	if l.Veiled {
-		return l.subject(r) + " " + hidden
+		return l.subject(r) + " threshold"
 	}
 	v := l.Own(r.Target)
 	if r.Change {
@@ -74,7 +72,7 @@ func (l Look) Rule(r store.Rule) string {
 // system, so veiled it holds no name, code or number.
 func (l Look) Notice(q quote.Quote, alias string, r store.Rule) (title, body string) {
 	if l.Veiled {
-		return AppName, strings.Join([]string{Alias(q.Code, alias), l.subject(r), "threshold"}, " ")
+		return AppName, Alias(q.Code, alias) + " " + l.Rule(r)
 	}
 	return q.Name, l.Rule(r) + "，现价 " + l.Value(q.Price, q.Decimals) + "（" + signed(q.Percent, 2) + "%）"
 }

@@ -13,27 +13,19 @@ import (
 )
 
 var (
-	colorUp     = s.LightDark(s.Hex("#d03b2f"), s.Hex("#f0655a"))
-	colorDown   = s.LightDark(s.Hex("#0a8f6a"), s.Hex("#2db592"))
-	colorAccent = s.LightDark(s.Hex("#3d6fb6"), s.Hex("#7da7e0"))
-	colorSide   = s.LightDark(s.Hex("#f5f6f7"), s.Hex("#191a1d"))
-	colorSel    = s.LightDark(s.Hex("#eceff3"), s.Hex("#2a2d32"))
-	colorLine   = s.LightDark(s.Hex("#e6e8eb"), s.Hex("#2d2f34"))
+	colorUp     = s.Palette.Danger
+	colorDown   = s.Palette.Success
+	colorAccent = s.Palette.Accent
+	colorSide   = s.Palette.Surface
+	colorSel    = s.Palette.SurfaceHover
+	colorLine   = s.Palette.Border
 
 	digits = s.FontFeatures("tnum")
 	muted  = s.Of(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 	small  = s.Of(s.FontSize(12), s.Padding(4, 9))
-	oneRow = s.Of(s.NoWrap(true), s.Ellipsis("…"), s.MinWidth(0))
+	oneRow = s.Of(s.SingleLine(true), s.MinWidth(0))
 	across = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10))
 )
-
-// The smoke build swaps themes to picture either whatever the system has.
-var themes = func() (light, dark *ui.Theme) {
-	l, d := *ui.LightTheme(), *ui.DarkTheme()
-	l.Background, l.Text, l.TextMuted, l.Border, l.Accent = s.Hex("#ffffff"), s.Hex("#1c1e21"), s.Hex("#6a7078"), s.Hex("#e6e8eb"), s.Hex("#3d6fb6")
-	d.Background, d.Text, d.TextMuted, d.Border, d.Accent = s.Hex("#1e1f22"), s.Hex("#e9eaec"), s.Hex("#969ca5"), s.Hex("#2d2f34"), s.Hex("#7da7e0")
-	return &l, &d
-}
 
 // toned is the color of a role.
 func toned(t look.Tone) s.Color {

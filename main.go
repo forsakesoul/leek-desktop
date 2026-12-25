@@ -30,6 +30,7 @@ const (
 	panelHeight = 470
 	hideKey     = "Ctrl+Alt+H"
 	lookKey     = "Ctrl+Alt+M"
+	showKey     = "Ctrl+Alt+P"
 	ratesEvery  = time.Hour
 	ratesRetry  = 10 * time.Minute
 	ratesFile   = "rates.json"
@@ -72,13 +73,19 @@ type app struct {
 	tray    *mygo.Tray
 	panel   *mygo.Window // nil while closed
 	window  *mygo.Window // nil while closed
+	float   *mygo.Window // nil while off the screen
+	state   floatState
+	over    *ui.Signal[bool]   // the pointer is on the floating panel
+	percent *ui.Signal[string] // the opacity just set, "" later
+	hovers  int                // to drop a lift that the pointer has left
+	fades   int                // to write only the last of a drag
 	timer   *time.Timer
 	release func() // of Power.KeepRunning, nil while idle
 	// onMain runs a function on the main thread.
 	onMain func(func())
 
 	// Set by the hide shortcut, with what to bring back.
-	hidden, restorePanel, restoreWindow bool
+	hidden, restorePanel, restoreWindow, restoreFloat bool
 
 	shortcuts []string        // registered
 	fetching  map[string]bool // series being asked for
@@ -105,6 +112,8 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 		rates:        ui.NewSignalFunc(quote.Rates{}, nil),
 		problem:      ui.NewSignalFunc(say(nil), nil),
 		muted:        ui.NewSignal(false),
+		over:         ui.NewSignal(false),
+		percent:      ui.NewSignal(""),
 		taken:        ui.NewSignalFunc(say(nil), nil),
 		onMain:       mygo.RunOnMain,
 		settingsPath: vscode.DefaultPath(),
@@ -127,10 +136,11 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 func (a *app) look() look.Look { return look.Look{Veiled: !a.data.Plain} }
 
 // viewLook is the look of a window: holding Option shows what is real for as
-// long as the window has the keyboard.
+// long as the window has the keyboard. Elsewhere there is no such peek: the
+// Alt of Alt+Tab would flash the real names.
 func (a *app) viewLook(c *ui.Context) look.Look {
 	data := a.saved.Get()
-	peek := c.Modifiers()&ui.Alt != 0 && c.WindowActive().Get()
+	peek := look.Mac && c.Modifiers()&ui.Alt != 0 && c.WindowActive().Get()
 	return look.Look{Veiled: !data.Plain && !peek}
 }
 
@@ -183,7 +193,8 @@ func (a *app) tip() string {
 
 // wake draws the open windows again.
 func (a *app) wake() {
-	for _, w := range []*mygo.Window{a.panel, a.window} {
+	a.fitFloat()
+	for _, w := range []*mygo.Window{a.panel, a.window, a.float} {
 		if w != nil {
 			w.Update(func() {})
 		}
@@ -277,6 +288,7 @@ func (a *app) restore() {
 	a.problem.Set(nil)
 	a.saved.Set(a.data.Clone())
 	a.edit.selected.Set(a.data.MenuBar)
+	a.applyMode()
 	a.applyLook()
 	a.applyProtection()
 	if a.look().Veiled {
@@ -314,13 +326,8 @@ func (a *app) backfill() {
 	}
 }
 
-func (a *app) toggle() {
-	if a.hidden {
-		a.toggleHidden()
-		if a.panel != nil {
-			return
-		}
-	}
+// togglePanel opens or closes the small panel under the icon.
+func (a *app) togglePanel() {
 	if a.panel != nil {
 		a.panel.Close()
 		return
@@ -380,6 +387,9 @@ func (a *app) toggleHidden() {
 		mygo.ClearNotifications()
 		a.restorePanel = a.panel != nil
 		a.restoreWindow = a.window != nil && a.window.IsVisible()
+		a.restoreFloat = a.float != nil
+		a.state.Hidden, a.state.Shown = true, a.restoreFloat
+		a.closeFloat()
 		if a.panel != nil {
 			a.panel.Close()
 		}
@@ -393,13 +403,18 @@ func (a *app) toggleHidden() {
 			a.window.Hide()
 		}
 	} else {
+		a.state.Hidden = false
+		if a.restoreFloat && a.data.Pinned {
+			a.showFloat()
+		}
 		if a.restoreWindow {
 			a.open()
 		}
-		if a.restorePanel && a.panel == nil {
-			a.toggle()
+		if a.restorePanel && a.panel == nil && !a.data.Pinned {
+			a.togglePanel()
 		}
 	}
+	a.keepFloat()
 	a.retitle()
 }
 
@@ -439,7 +454,7 @@ func (a *app) applyLook() {
 }
 
 func (a *app) applyProtection() {
-	for _, w := range []*mygo.Window{a.panel, a.window} {
+	for _, w := range []*mygo.Window{a.panel, a.window, a.float} {
 		if w != nil {
 			w.SetContentProtection(!a.data.Unprotected)
 		}
@@ -453,7 +468,7 @@ func keyOr(key, fallback string) string {
 	return key
 }
 
-// registerShortcuts takes the two global shortcuts anew.
+// registerShortcuts takes the global shortcuts anew.
 func (a *app) registerShortcuts() {
 	for _, key := range a.shortcuts {
 		mygo.GlobalShortcut.Unregister(key)
@@ -464,6 +479,7 @@ func (a *app) registerShortcuts() {
 		key string
 		fn  func()
 	}{
+		{keyOr(a.data.ShowKey, showKey), a.summon},
 		{keyOr(a.data.HideKey, hideKey), a.toggleHidden},
 		{keyOr(a.data.LookKey, lookKey), func() { a.toggleLook(); a.wake() }},
 	} {
@@ -483,7 +499,7 @@ func (a *app) menu() *mygo.Menu {
 	}
 	return mygo.NewMenu([]*mygo.MenuItem{
 		item(w.Dashboard, a.open),
-		item(w.OpenPanel, a.toggle),
+		item(w.OpenPanel, a.summon),
 		item(w.ToggleLook, func() { a.toggleLook(); a.wake() }),
 		item(w.HideAll, a.toggleHidden),
 		mygo.Separator(),
@@ -505,7 +521,7 @@ func (a *app) ready() {
 	if runtime.GOOS == "linux" {
 		a.tray.SetMenu(a.menu()) // AppIndicator tells nothing of clicks
 	} else {
-		a.tray.OnClick(a.toggle)
+		a.tray.OnClick(a.summon)
 		a.tray.OnRightClick(func() {
 			if a.panel != nil {
 				a.panel.Close()
@@ -518,11 +534,15 @@ func (a *app) ready() {
 	}
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		a.keepMinutes()
+		a.keepFloat()
 		a.tray.Destroy()
 	})
 	mygo.Power.OnResume(func() { a.onMain(a.tick) })
+	mygo.Screen.OnDisplaysChanged(func() { a.onMain(a.fitFloat) })
 	a.timer = time.AfterFunc(time.Hour, func() { a.onMain(a.tick) })
+	a.applyMode()
 	a.applyLook()
+	a.startFloat()
 	a.registerShortcuts()
 	a.update()
 	a.tick()

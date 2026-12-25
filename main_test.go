@@ -241,8 +241,7 @@ func TestVeiledShowsNothingOfMarkets(t *testing.T) {
 	a.problem.Set(nil)
 	a.taken.Set(nil)
 
-	a.edit.matches.Set([]quote.Match{{Code: "sh600519", Name: "贵州茅台", Abbr: "gzmt"}, {Code: "nf_IF0"}})
-	a.edit.fund.Set(quote.Match{Code: "110022", Name: "易方达消费行业基金"})
+	a.edit.matches.Set([]quote.Match{{Code: "sh600519", Name: "贵州茅台", Abbr: "gzmt"}, {Code: "nf_IF0"}, {Code: "110022", Name: "易方达消费行业基金", Fund: true}})
 	sweep("search results", main)
 	a.clearSearch()
 
@@ -771,7 +770,7 @@ func TestEditing(t *testing.T) {
 	}
 
 	// Funds go to a chosen group.
-	a.edit.fund.Set(quote.Match{Code: "000001", Name: "华夏成长"})
+	a.edit.matches.Set([]quote.Match{{Code: "000001", Name: "华夏成长", Fund: true}})
 	tt.Frame()
 	click("Add to batch-2")
 	if got := a.data.FundGroups[1].Codes; !slices.Equal(got, []string{"000001"}) {

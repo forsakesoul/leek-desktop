@@ -50,8 +50,7 @@ type editor struct {
 
 	query   *ui.Signal[string]
 	matches *ui.Signal[[]quote.Match]
-	fund    *ui.Signal[quote.Match] // found by the six digits typed
-	seq     int                     // of the query being typed, to drop late answers
+	seq     int // of the query being typed, to drop late answers
 
 	asking   *ui.Signal[bool]
 	question say // put into words as drawn, so that letting go of Option veils it
@@ -102,7 +101,7 @@ func newEditor() editor {
 	return editor{
 		filter: ui.NewSignal("all"), selected: ui.NewSignal(""), opened: ui.NewSignal(""), noList: ui.NewSignal(false), hover: ui.NewSignal(-1), period: ui.NewSignal(live),
 		note: ui.NewSignalFunc(say(nil), nil), query: ui.NewSignal(""),
-		matches: ui.NewSignalFunc([]quote.Match(nil), nil), fund: ui.NewSignal(quote.Match{}),
+		matches:   ui.NewSignalFunc([]quote.Match(nil), nil),
 		importing: ui.NewSignal(false), plan: ui.NewSignalFunc((*vscode.Plan)(nil), nil),
 		importNote: ui.NewSignalFunc(say(nil), nil), takeHeld: ui.NewSignal(true),
 		ruling: ui.NewSignal(false), ruleKind: ui.NewSignal(0), ruleWay: ui.NewSignal(0), ruleValue: ui.NewSignal(""),
@@ -430,7 +429,6 @@ func (a *app) searchChanged() {
 	e.seq++
 	seq, query := e.seq, strings.TrimSpace(e.query.Peek())
 	e.matches.Set(nil)
-	e.fund.Set(quote.Match{})
 	e.note.Set(nil)
 	if code := quote.Futures(query); code != "" {
 		e.matches.Set([]quote.Match{{Code: code}})
@@ -444,14 +442,8 @@ func (a *app) searchChanged() {
 			if seq != e.seq {
 				return
 			}
-			if len(query) == 6 && strings.Trim(query, "0123456789") == "" {
-				go func() {
-					name, err := a.quotes.LookupFund(query)
-					a.onMain(func() { a.lookedUp(seq, query, name, err) })
-				}()
-			}
 			go func() {
-				matches, err := a.quotes.Search(query)
+				matches, err := a.quotes.Find(query)
 				a.onMain(func() { a.searched(seq, matches, err) })
 			}()
 		})
@@ -473,20 +465,10 @@ func (a *app) searched(seq int, matches []quote.Match, err error) {
 	a.wake()
 }
 
-func (a *app) lookedUp(seq int, code, name string, err error) {
-	if seq != a.edit.seq || err != nil {
-		return // six digits are often a stock's, which the search finds
-	}
-	a.edit.fund.Set(quote.Match{Code: code, Name: name})
-	a.edit.note.Set(nil)
-	a.wake()
-}
-
 func (a *app) clearSearch() {
 	a.edit.seq++
 	a.edit.query.Set("")
 	a.edit.matches.Set(nil)
-	a.edit.fund.Set(quote.Match{})
 }
 
 func (a *app) addStock(m quote.Match) {
@@ -1411,6 +1393,33 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 	})
 }
 
+// sides tells the two rows of a fund sold on and off an exchange apart.
+func sides(l look.Look, m quote.Match, matches []quote.Match) string {
+	for _, other := range matches {
+		switch {
+		case m.OTC() && !other.OTC() && other.Fund && other.Code[2:] == m.Code:
+			return l.OffExchange()
+		case !m.OTC() && m.Fund && other.OTC() && m.Code[2:] == other.Code:
+			return l.OnExchange()
+		}
+	}
+	return ""
+}
+
+// addFirst is Enter in the search field.
+func (a *app) addFirst(filter string) {
+	matches := a.edit.matches.Peek()
+	if len(matches) == 0 {
+		return
+	}
+	if m := matches[0]; m.OTC() {
+		g, _ := group(filter, a.data.Data)
+		a.addFund(g, m.Code)
+	} else {
+		a.addStock(m)
+	}
+}
+
 func (a *app) searchResults(l look.Look, filter string) {
 	e := &a.edit
 	ui.Dynamic(func() {
@@ -1421,26 +1430,32 @@ func (a *app) searchResults(l look.Look, filter string) {
 				buttons()
 			})
 		}
-		if m := e.fund.Get(); m.Code != "" {
-			label := l.Found(m)
-			result(label, func() {
-				groups := data.FundGroups
-				switch g, ok := group(filter, data); {
-				case ok:
-					ui.Button(l.Add()).Key("fund").OnClick(func() { a.addFund(g, m.Code) })
-				case len(groups) == 0:
-					ui.Button(l.Add()).Key("fund").OnClick(func() { a.addFund(0, m.Code) })
-				default:
-					for g, fg := range groups {
-						ui.Button(l.AddTo(l.Group(g, fg.Name))).Key("fund-" + strconv.Itoa(g)).OnClick(func() { a.addFund(g, m.Code) })
-					}
-				}
-			})
-		}
 		matches := e.matches.Get()
-		for _, m := range matches[:min(len(matches), 6)] {
-			result(l.Found(m), func() {
-				ui.Button(l.Add()).Key("add-" + m.Code).OnClick(func() { a.addStock(m) })
+		if len(matches) > 0 {
+			ui.ScrollView().Style(s.MaxHeight(230), s.Shrink(0)).Children(func() {
+				for _, m := range matches {
+					label := l.Found(m)
+					if tag := sides(l, m, matches); tag != "" {
+						label += "  " + tag
+					}
+					result(label, func() {
+						if !m.OTC() {
+							ui.Button(l.Add()).Key("add-" + m.Code).OnClick(func() { a.addStock(m) })
+							return
+						}
+						groups := data.FundGroups
+						switch g, ok := group(filter, data); {
+						case ok:
+							ui.Button(l.Add()).Key("fund-" + m.Code).OnClick(func() { a.addFund(g, m.Code) })
+						case len(groups) == 0:
+							ui.Button(l.Add()).Key("fund-" + m.Code).OnClick(func() { a.addFund(0, m.Code) })
+						default:
+							for g, fg := range groups {
+								ui.Button(l.AddTo(l.Group(g, fg.Name))).Key("fund-" + m.Code + "-" + strconv.Itoa(g)).OnClick(func() { a.addFund(g, m.Code) })
+							}
+						}
+					})
+				}
 			})
 		}
 		if n := e.note.Get(); n != nil {
@@ -1596,6 +1611,7 @@ func (a *app) listPane(c *ui.Context, l look.Look, filter string, show func() pa
 			})
 			ui.Spacer()
 			search := ui.SearchField(e.query).Placeholder(w.Search).OnChange(a.searchChanged)
+			search.OnSubmit(func() { a.addFirst(filter) })
 			search.Label(w.Search).Key("search").Style(s.Grow(1), s.MaxWidth(260))
 			if e.toSearch {
 				e.toSearch = false

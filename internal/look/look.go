@@ -467,6 +467,11 @@ func (l Look) Found(m quote.Match) string {
 
 func (l Look) Add() string { return l.pick("添加", "Add") }
 
+// OnExchange and OffExchange tell the two ways one fund is bought apart.
+// Veiled the two already read as a service and a job.
+func (l Look) OnExchange() string  { return l.pick("场内", "") }
+func (l Look) OffExchange() string { return l.pick("场外", "") }
+
 // NotAnswered is a code the source gave nothing for.
 func (l Look) NotAnswered() string { return l.pick("数据源没有返回", "no data from source") }
 

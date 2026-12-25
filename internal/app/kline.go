@@ -120,6 +120,8 @@ func (a *app) candlesDue(now time.Time) (week, ok bool) {
 // fetchCandles asks for what is due of the code on show. It takes its turn
 // with the series, and gives it up if another is on show by then.
 func (a *app) fetchCandles() {
+	// Due by the same beats as these.
+	a.fetchFacts()
 	k := &a.kline
 	if k.busy || !a.shows() {
 		return

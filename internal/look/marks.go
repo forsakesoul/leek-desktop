@@ -1,5 +1,7 @@
 package look
 
+import "strconv"
+
 // Words of the volume and of the holder's own lines on a chart. Veiled there
 // are none of these, and they are empty should a view ask.
 
@@ -21,7 +23,8 @@ func (l Look) Big(v float64) string {
 			case x < 99.95:
 				decimals = 1
 			}
-			return number(x, decimals) + u.name
+			// No separators: there is room for five characters.
+			return strconv.FormatFloat(x, 'f', decimals, 64) + u.name
 		}
 	}
 	return number(v, 0)

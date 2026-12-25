@@ -65,6 +65,11 @@ type editor struct {
 	held           string           // its code
 	quantity, cost *ui.Signal[string]
 	holdingNote    *ui.Signal[say]
+	holdingWay     *ui.Signal[int] // change what is held, or add to it
+	bought, paid   *ui.Signal[string]
+
+	facts   factsState
+	movedAt time.Time // when buttons of the detail last moved on their own
 
 	importing  *ui.Signal[bool] // the preview of a file to import is open
 	plan       *ui.Signal[*vscode.Plan]
@@ -110,6 +115,7 @@ func newEditor() editor {
 		matches:   ui.NewSignalFunc([]quote.Match(nil), nil),
 		importing: ui.NewSignal(false), plan: ui.NewSignalFunc((*vscode.Plan)(nil), nil),
 		importNote: ui.NewSignalFunc(say(nil), nil), takeHeld: ui.NewSignal(true),
+		holdingWay: ui.NewSignal(0), bought: ui.NewSignal(""), paid: ui.NewSignal(""), facts: newFacts(),
 		ruling: ui.NewSignal(false), ruleKind: ui.NewSignal(0), ruleWay: ui.NewSignal(0), ruleValue: ui.NewSignal(""),
 		ruleNote: ui.NewSignalFunc(say(nil), nil), alerting: ui.NewSignal(true),
 		holding: ui.NewSignal(false), quantity: ui.NewSignal(""), cost: ui.NewSignal(""),
@@ -322,6 +328,8 @@ func (a *app) editHolding(code string) {
 	e.quantity.Set("")
 	e.cost.Set("")
 	e.holdingNote.Set(nil)
+	e.holdingWay.Set(0)
+	a.clearBought()
 	if h, ok := a.data.Holdings[code]; ok && !a.look().Veiled {
 		e.quantity.Set(strconv.FormatFloat(h.Quantity, 'f', -1, 64))
 		e.cost.Set(strconv.FormatFloat(h.Cost, 'f', -1, 64))
@@ -333,6 +341,13 @@ func (a *app) editHolding(code string) {
 // unless they started empty for being veiled.
 func (a *app) saveHolding() {
 	e := &a.edit
+	if a.addingTo() {
+		// Of what is held now, not of what was as the dialog opened.
+		if h, ok := a.bigger(); ok {
+			a.setHolding(h)
+		}
+		return
+	}
 	var h store.Holding
 	if strings.TrimSpace(e.quantity.Peek()+e.cost.Peek()) == "" {
 		if a.look().Veiled {
@@ -352,6 +367,70 @@ func (a *app) saveHolding() {
 func (a *app) setHolding(h store.Holding) {
 	a.edit.holding.Set(false)
 	a.change(func(d *store.Data) error { d.SetHolding(a.edit.held, h); return nil })
+}
+
+// addingTo reports whether the dialog of a holding adds to it. Veiled it
+// never does: the sums would show what is held.
+func (a *app) addingTo() bool {
+	_, held := a.data.Holdings[a.edit.held]
+	return held && !a.look().Veiled && a.edit.holdingWay.Peek() == 1
+}
+
+// bigger is the holding with what is typed as bought, if both fields will do.
+func (a *app) bigger() (store.Holding, bool) {
+	more, err := store.ParseHolding(a.edit.bought.Peek(), a.edit.paid.Peek())
+	if err != nil {
+		return store.Holding{}, false
+	}
+	h, err := a.data.Holdings[a.edit.held].Add(more)
+	return h, err == nil
+}
+
+func (a *app) clearBought() {
+	a.edit.bought.Set("")
+	a.edit.paid.Set("")
+}
+
+// holdingFields is the dialog of a holding between its title and its buttons.
+func (a *app) holdingFields(l look.Look, held, adding bool) {
+	e, w := &a.edit, l.Words()
+	if held && !l.Veiled && !a.look().Veiled {
+		ui.Row().Children(func() {
+			ui.Segmented(e.holdingWay, l.HoldingWays()...).Label(l.HoldingWay())
+		})
+	}
+	if !adding {
+		ui.Text(w.Quantity).Style(muted)
+		ui.TextInput(e.quantity).OnSubmit(a.saveHolding).Label(w.Quantity).Key("quantity").AutoFocus()
+		ui.Text(w.Cost).Style(muted)
+		ui.TextInput(e.cost).OnSubmit(a.saveHolding).Label(w.Cost).Key("cost")
+		return
+	}
+	ui.Text(l.AddQuantity()).Style(muted)
+	ui.TextInput(e.bought).OnSubmit(a.saveHolding).Label(l.AddQuantity()).Key("bought").AutoFocus()
+	ui.Text(l.AddPrice()).Style(muted)
+	ui.TextInput(e.paid).OnSubmit(a.saveHolding).Label(l.AddPrice()).Key("paid")
+	ui.Text(l.FeeHint()).Style(muted)
+	ui.Column().Style(s.Height(52), s.Gap(6), s.Shrink(0)).Children(func() {
+		ui.Dynamic(func() {
+			e.bought.Get()
+			e.paid.Get()
+			is, ok := a.bigger()
+			if !ok {
+				ui.Text(l.AddHint()).Style(muted)
+				return
+			}
+			was := a.data.Holdings[e.held]
+			line := func(name string, was, is float64) {
+				ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Text(name).Style(s.TextColor(s.Palette.TextMuted))
+					ui.Text(l.Became(was, is)).Style(digits, s.FontWeight(s.Semibold))
+				})
+			}
+			line(w.Quantity, was.Quantity, is.Quantity)
+			line(w.Cost, was.Cost, is.Cost)
+		})
+	})
 }
 
 // summary is what the holdings have gained, at the prices shown.
@@ -1277,6 +1356,7 @@ func (a *app) closeDetail() {
 	a.edit.noList.Set(false)
 	a.touch()
 	a.wantCandles("", live)
+	a.wantFacts("")
 }
 
 // tap is a click on a row, or Enter: it opens the detail, or closes the one
@@ -1362,6 +1442,11 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 			period = a.edit.period.Get()
 		}
 		a.wantCandles(code, period)
+		if l.Veiled {
+			a.wantFacts("")
+		} else {
+			a.wantFacts(code)
+		}
 		quoted := func(fn func(q quote.Quote, r look.Row)) {
 			ui.Dynamic(func() {
 				q := quoteOf(a.prices.Get(), code)
@@ -1444,33 +1529,7 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 		figures := func() {
 			divider()
 			ui.Column().Style(s.Padding(10, 0), s.Gap(6)).Children(func() {
-				quoted(func(q quote.Quote, _ look.Row) {
-					stat := func(label string, v float64) {
-						if v <= 0 {
-							return
-						}
-						ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
-							ui.Text(label).Style(s.TextColor(s.Palette.TextMuted))
-							ui.Text(l.Value(v, q.Decimals)).Style(digits)
-						})
-					}
-					if quote.IsCoin(code) {
-						// What it opened at is all but the price at eight.
-						base := w.AtEight
-						if l.Veiled {
-							base = w.Prev
-						}
-						stat(base, q.DayClose)
-						stat(w.High, q.High)
-						stat(w.Low, q.Low)
-						return
-					}
-					stat(w.Open, q.Open)
-					stat(w.High, q.High)
-					stat(w.Low, q.Low)
-					stat(w.Prev, q.DayClose)
-					stat(w.Nav, q.Nav)
-				})
+				quoted(func(q quote.Quote, _ look.Row) { a.figures(l, code, q) })
 			})
 		}
 		if _, held := data.Holdings[code]; alone && held && !l.Veiled && width >= 480 {
@@ -1626,22 +1685,32 @@ func (a *app) dialogs(l look.Look) {
 	ui.Dialog(e.holding, func(panel ui.Element) {
 		panel.Label(w.Holding).Style(s.Width(300), s.Gap(10))
 		ui.Text(l.Title(quoteOf(a.prices.Peek(), e.held), a.data.Aliases[e.held])).Style(s.FontWeight(s.Semibold))
-		ui.Text(w.Quantity).Style(muted)
-		ui.TextInput(e.quantity).OnSubmit(a.saveHolding).Label(w.Quantity).Key("quantity").AutoFocus()
-		ui.Text(w.Cost).Style(muted)
-		ui.TextInput(e.cost).OnSubmit(a.saveHolding).Label(w.Cost).Key("cost")
 		ui.Dynamic(func() {
-			if n := e.holdingNote.Get(); n != nil {
-				ui.Text(n(l)).Style(muted)
-			}
-		})
-		ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
-			if _, held := a.data.Holdings[e.held]; held {
-				ui.Button(w.ClearHolding).Key("clear-holding").OnClick(func() { a.setHolding(store.Holding{}) })
-				ui.Spacer()
-			}
-			ui.Button(w.Cancel).OnClick(func() { e.holding.Set(false) })
-			ui.Button(w.Save).Key("save-holding").OnClick(a.saveHolding)
+			e.holdingWay.Get()
+			_, held := a.data.Holdings[e.held]
+			adding := a.addingTo()
+			a.holdingFields(l, held, adding)
+			ui.Dynamic(func() {
+				if n := e.holdingNote.Get(); n != nil {
+					ui.Text(n(l)).Style(muted)
+				}
+			})
+			ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+				if held && !adding {
+					ui.Button(w.ClearHolding).Key("clear-holding").OnClick(func() { a.setHolding(store.Holding{}) })
+					ui.Spacer()
+				}
+				ui.Button(w.Cancel).OnClick(func() { e.holding.Set(false) })
+				ui.Dynamic(func() {
+					ok := true
+					if adding {
+						e.bought.Get()
+						e.paid.Get()
+						_, ok = a.bigger()
+					}
+					ui.Button(w.Save).Key("save-holding").OnClick(a.saveHolding).Disabled(!ok)
+				})
+			})
 		})
 	})
 	a.ruleDialog(l)
@@ -1850,11 +1919,81 @@ func windowMark(label string) {
 	})
 }
 
+// figures are the day's prices and, of the plain look, what else is told of
+// code: two to a row, or veiled one.
+func (a *app) figures(l look.Look, code string, q quote.Quote) {
+	w := l.Words()
+	var day []look.Figured
+	stat := func(label string, v float64) {
+		if v > 0 {
+			day = append(day, look.Figured{Name: label, Value: l.Value(v, q.Decimals)})
+		}
+	}
+	switch {
+	case quote.IsCoin(code):
+		// What it opened at is all but the price at eight.
+		base := w.AtEight
+		if l.Veiled {
+			base = w.Prev
+		}
+		stat(base, q.DayClose)
+		stat(w.High, q.High)
+		stat(w.Low, q.Low)
+	case l.Veiled:
+		stat(w.Open, q.Open)
+		stat(w.High, q.High)
+		stat(w.Low, q.Low)
+		stat(w.Prev, q.DayClose)
+		stat(w.Nav, q.Nav)
+	default:
+		stat(w.Open, q.Open)
+		stat(w.Prev, q.DayClose)
+		stat(w.High, q.High)
+		stat(w.Low, q.Low)
+		stat(w.Nav, q.Nav)
+	}
+	cell := func(f look.Figured) {
+		ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(6), s.Grow(1), s.Width(0)).Children(func() {
+			ui.Text(f.Name).Style(s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+			ui.Text(f.Value).Style(digits, s.NoWrap(true))
+		})
+	}
+	rows := func(list []look.Figured, across int) {
+		for i := 0; i < len(list); i += across {
+			ui.Row().Style(s.Gap(16)).Children(func() {
+				for n := range across {
+					if i+n < len(list) {
+						cell(list[i+n])
+					} else {
+						ui.Box().Style(s.Grow(1), s.Width(0))
+					}
+				}
+			})
+		}
+	}
+	if l.Veiled {
+		rows(day, 1)
+		return
+	}
+	across := 2
+	// Eight figures before the point do not fit half the width.
+	if max(q.Open, q.High, q.Low, q.DayClose) >= 1e7 {
+		across = 1
+	}
+	facts, had := a.edit.facts.got.Get()[code]
+	if !had {
+		facts.Kind = quote.FactsKindOf(code)
+	}
+	rows(day, across)
+	rows(l.Facts(facts), 2)
+}
+
 // calm is fn for a button of the detail that saves or asks: it does nothing
-// while the click may be the second of a double click on a row.
+// while the click may be the second of a double click on a row, or meant for
+// what stood there before the button moved under it.
 func (a *app) calm(fn func()) func() {
 	return func() {
-		if !a.justTapped() {
+		if !a.justTapped() && a.now().Sub(a.edit.movedAt) >= doubleClick {
 			fn()
 		}
 	}

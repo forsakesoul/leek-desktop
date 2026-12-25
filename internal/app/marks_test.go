@@ -258,3 +258,19 @@ func TestTheNarrowNoteHasRoomForTwoRows(t *testing.T) {
 		t.Errorf("room below the note: %v with one alert, %v with two", one, two)
 	}
 }
+
+// Both rows lie within the room held for them.
+func TestTheSecondRowOfTheNoteFits(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.mainView, wideW, 1000)
+	ruled(t, a, 1480, price(1600), price(1400))
+	tt.Advance(time.Second)
+	first, ok := tt.Find("成本 1,480 图外 ↓")
+	last, found := tt.Find("提醒 1,600 图外 ↑")
+	if !ok || !found || last.Y <= first.Y {
+		t.Fatal("not on two rows", first, last, tt.Texts())
+	}
+	if last.Y+last.H-first.Y > markRowsTwo {
+		t.Errorf("the rows take %v", last.Y+last.H-first.Y)
+	}
+}

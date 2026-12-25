@@ -566,6 +566,8 @@ func (a *app) applyLook() {
 	// Nor what was typed or picked there.
 	if a.look().Veiled {
 		a.clearSearch()
+		a.clearBought()
+		a.edit.holdingWay.Set(0)
 		a.edit.note.Set(nil)
 		a.edit.importing.Set(false)
 		a.edit.plan.Set(nil)

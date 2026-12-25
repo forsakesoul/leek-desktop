@@ -6,6 +6,9 @@ import (
 	"maps"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
+	"leek-desktop/internal/look"
 	"leek-desktop/internal/quote"
 )
 
@@ -146,4 +149,100 @@ func (a *app) readMinutes() {
 	}
 	a.minutes = c
 	a.series.Set(maps.Clone(c.Series))
+}
+
+const factsEvery = time.Minute
+
+// factsState is the facts had of each code, in memory alone.
+type factsState struct {
+	code string // on show in the detail
+	seq  int    // of what is on show, to drop a pause overtaken
+	busy bool   // one request at a time
+	at   map[string]time.Time
+	got  *ui.Signal[map[string]quote.Facts] // replaced whole
+}
+
+func newFacts() factsState {
+	return factsState{at: map[string]time.Time{}, got: ui.NewSignalFunc(map[string]quote.Facts(nil), nil)}
+}
+
+// wantFacts is told whose facts the detail shows, "" for nobody's.
+func (a *app) wantFacts(code string) {
+	f := &a.edit.facts
+	if code == f.code {
+		return
+	}
+	f.code = code
+	f.seq++
+	if code == "" {
+		return
+	}
+	seq := f.seq
+	time.AfterFunc(klinePause, func() {
+		a.onMain(func() {
+			if seq == a.edit.facts.seq {
+				a.fetchFacts()
+			}
+		})
+	})
+}
+
+// factsDue reports whether to ask for those of code: none were, or a minute
+// has gone and they may have changed since.
+func (a *app) factsDue(code string, now time.Time) bool {
+	if quote.FactsKindOf(code) == quote.NoFacts {
+		return false
+	}
+	at, asked := a.edit.facts.at[code]
+	if !asked {
+		return true
+	}
+	traded := a.prices.Peek()[code].Time
+	return now.Sub(at) >= factsEvery && (!quote.Closed(code, now, traded) || at.Before(traded))
+}
+
+// fetchFacts asks for what is due of the code on show.
+func (a *app) fetchFacts() {
+	f := &a.edit.facts
+	code := f.code
+	if f.busy || code == "" || !a.shows() || !a.factsDue(code, a.now()) {
+		return
+	}
+	f.busy = true
+	go func() {
+		got, err := a.quotes.Facts(code)
+		a.onMain(func() { a.gotFacts(code, got, err, a.now()) })
+	}()
+}
+
+// gotFacts takes in an answer. A failure leaves what there was.
+func (a *app) gotFacts(code string, got quote.Facts, err error, now time.Time) {
+	f := &a.edit.facts
+	f.busy = false
+	f.at[code] = now
+	if err != nil {
+		log.Print("facts: ", err)
+	} else {
+		all := maps.Clone(f.got.Peek())
+		if all == nil {
+			all = map[string]quote.Facts{}
+		}
+		was, had := all[code]
+		if !had {
+			was.Kind = quote.FactsKindOf(code)
+		}
+		// Rows that come or go move the buttons below.
+		if code == f.code && factsRows(was.Kind) != factsRows(got.Kind) {
+			a.edit.movedAt = a.now()
+		}
+		all[code] = got
+		f.got.Set(all)
+		a.wake()
+	}
+	a.fetchFacts()
+}
+
+// factsRows is the rows of two that the facts of k take.
+func factsRows(k quote.FactsKind) int {
+	return (len(look.Look{}.Facts(quote.Facts{Kind: k})) + 1) / 2
 }

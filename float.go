@@ -99,6 +99,7 @@ func (a *app) showFloat() {
 	a.state.X, a.state.Y, a.state.Placed, a.state.Shown = at.X, at.Y, true, true
 	a.over.Set(false)
 	a.hovers++
+	a.floatTall = at.Height
 	a.float = mygo.NewWindow(mygo.WindowOptions{
 		Title:             look.AppName,
 		Width:             at.Width,
@@ -140,15 +141,25 @@ func (a *app) closeFloat() {
 	}
 }
 
-// fitFloat follows the number of rows, and the displays there are.
+// fitFloat follows the number of rows. It leaves the panel where it is, which
+// may be in the middle of a drag.
 func (a *app) fitFloat() {
+	h := floatHeight(len(a.data.Codes()))
+	if a.float == nil || h == a.floatTall {
+		return
+	}
+	at := a.float.Bounds()
+	at.Height, a.floatTall = h, h
+	a.float.SetBounds(at)
+}
+
+// replaceFloat brings the panel back onto the displays there are.
+func (a *app) replaceFloat() {
 	if a.float == nil {
 		return
 	}
 	at := a.float.Bounds()
-	to := at
-	to.Height = floatHeight(len(a.data.Codes()))
-	if to = placeFloat(to, workAreas()); to != at {
+	if to := placeFloat(at, workAreas()); to != at {
 		a.float.SetBounds(to)
 	}
 }
@@ -253,6 +264,7 @@ func (a *app) hoverFloat(in bool) {
 // setFade shows a new opacity at once, and writes it once the slider rests.
 func (a *app) setFade(fade int) {
 	a.data.Fade = &fade
+	a.unsaved = true
 	a.saved.Set(a.data.Clone())
 	if a.float != nil {
 		a.hovers++ // a pending lift would undo it
@@ -330,7 +342,7 @@ func (a *app) floatView() {
 					if percent := a.percent.Get(); percent != "" {
 						ui.Text(percent).Style(muted, digits)
 					} else {
-						a.status(l)
+						a.status(l, false)
 					}
 				})
 				ui.Spacer()

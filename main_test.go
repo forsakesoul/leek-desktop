@@ -1488,3 +1488,126 @@ func TestRestoringMovesThePanelWithTheData(t *testing.T) {
 	})
 	<-done
 }
+
+// A version taken back is no longer offered, and after a failed install one
+// press looks again and installs what there is now.
+func TestAnUpdateTakenBackIsDropped(t *testing.T) {
+	a := newTestApp(t)
+	var fail error
+	run := feed(a, "9.0.0", &fail)
+	offered, asked, installs := "9.0.0", 0, []string{}
+	a.updating.find = func(context.Context) (*found, error) {
+		asked++
+		v := offered
+		if v == "" {
+			return nil, nil
+		}
+		return &found{v, func(context.Context, func(int64, int64)) error {
+			installs = append(installs, v)
+			if v == "9.0.0" {
+				return errors.New("gone")
+			}
+			return nil
+		}}, nil
+	}
+	a.checkUpdate(false)
+	run()
+	offered = ""
+	a.checkUpdate(false)
+	run()
+	if s := a.upd.Peek().State; s != updates.Idle || a.updating.next != nil {
+		t.Errorf("taken back: %v, kept %v", s, a.updating.next != nil)
+	}
+	offered = "9.0.0"
+	a.checkUpdate(false)
+	run()
+	a.download()
+	run()
+	offered, asked = "9.0.1", 0
+	a.download() // Retry
+	run()
+	if v := a.upd.Peek(); v.State != updates.Ready || asked != 1 || strings.Join(installs, " ") != "9.0.0 9.0.1" {
+		t.Errorf("retried: %+v, asked %d, installed %v", v, asked, installs)
+	}
+}
+
+// An opacity not yet written goes out before a quit or a restart, and a
+// restart waits for what cannot be written.
+func TestNothingUnwrittenIsLostToARestart(t *testing.T) {
+	a := newTestApp(t)
+	a.onMain = func(func()) {} // the pause after a drag never ends
+	restarted := 0
+	a.updating.relaunch = func() { restarted++ }
+	a.upd.Set(updateView{State: updates.Ready, Version: "9.0.0"})
+	onDisk := func() int { return store.Open(a.data.Dir()).Faded() }
+
+	a.setFade(40)
+	a.quit()
+	if onDisk() != 40 {
+		t.Errorf("after quitting: %d", onDisk())
+	}
+
+	done := make(chan struct{})
+	mygo.RunOnMain(func() { // a blocked restart draws the window
+		defer close(done)
+		bak := filepath.Join(a.data.Dir(), "data.json.bak")
+		os.Remove(bak)
+		if err := os.MkdirAll(filepath.Join(bak, "in-the-way"), 0o700); err != nil {
+			t.Error(err)
+		}
+		a.setFade(50)
+		a.restart()
+		if restarted != 0 || a.problem.Peek() == nil {
+			t.Errorf("restarted %d times over an unwritten change", restarted)
+		}
+		os.RemoveAll(bak)
+		a.restart()
+		if restarted != 1 || onDisk() != 50 {
+			t.Errorf("restarted %d times, on disk %d", restarted, onDisk())
+		}
+		if a.window != nil {
+			a.window.Close()
+		}
+	})
+	<-done
+}
+
+// A key chosen for hiding before there was a panel goes on hiding.
+func TestHidingWinsAContestedKey(t *testing.T) {
+	defer func(was func(string, func()) error) { registerKey = was }(registerKey)
+	taken := map[string]func(){}
+	registerKey = func(key string, fn func()) error {
+		if taken[key] != nil {
+			return errors.New("taken")
+		}
+		taken[key] = fn
+		return nil
+	}
+	a := newTestApp(t)
+	a.data.HideKey = showKey
+	a.registerShortcuts()
+	taken[showKey]()
+	if !a.hidden {
+		t.Error("the key no longer hides")
+	}
+}
+
+func TestNoRestartUnderAFileDialog(t *testing.T) {
+	a := newTestApp(t)
+	restarted := 0
+	a.updating.relaunch = func() { restarted++ }
+	a.upd.Set(updateView{State: updates.Ready, Version: "9.0.0"})
+	done := make(chan struct{})
+	mygo.RunOnMain(func() {
+		defer close(done)
+		a.picking = true
+		a.restart()
+		if a.window != nil {
+			a.window.Close()
+		}
+	})
+	<-done
+	if restarted != 0 {
+		t.Error("restarted")
+	}
+}

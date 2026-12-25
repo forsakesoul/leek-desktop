@@ -59,7 +59,7 @@ func (a *app) panelView() {
 			})
 			divider()
 			ui.Row().Style(across, s.Padding(10, 16)).Children(func() {
-				a.status(l)
+				a.status(l, false)
 				ui.Spacer()
 				ui.Button(w.Dashboard).Key("open").OnClick(a.open).Style(small)
 				ui.Button(w.Quit).Key("quit").OnClick(mygo.App.Quit).Style(small)

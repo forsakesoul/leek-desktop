@@ -116,7 +116,9 @@ func (a *app) save(edit func(*store.Data) error) bool {
 // write puts the data on disk and on show, leaving what was said standing.
 func (a *app) write() {
 	// A failed write keeps the change in memory, to go out with the next.
-	switch err := a.data.Save(); {
+	err := a.data.Save()
+	a.unsaved = err != nil
+	switch {
 	case a.data.Broken != nil:
 		a.problem.Set(saying(a.data.Broken))
 	case err != nil:
@@ -126,6 +128,22 @@ func (a *app) write() {
 	}
 	a.saved.Set(a.data.Clone())
 	a.update()
+}
+
+// flush writes what has yet to reach the disk, before the app goes away, and
+// reports whether nothing is left that could. A data file that cannot be
+// taken is never written over.
+func (a *app) flush() bool {
+	if !a.unsaved || a.data.Broken != nil {
+		return true
+	}
+	if err := a.data.Save(); err != nil {
+		log.Print(err)
+		a.problem.Set(func(l look.Look) string { return l.NotSaved(err) })
+		return false
+	}
+	a.unsaved = false
+	return true
 }
 
 // change is save for what edits the lists, which a data file that cannot be
@@ -605,7 +623,8 @@ func (a *app) updateRows(l look.Look, row func(label, note string, control func(
 		}
 	})
 	row(l.AutoCheck(), l.AutoCheckNote(), func() {
-		ui.Switch(e.autoCheck, "").Label(l.AutoCheck()).OnChange(func() {
+		// Where no update can be taken none is looked for.
+		ui.Switch(e.autoCheck, "").Label(l.AutoCheck()).Disabled(a.updating.place != updates.Fine).OnChange(func() {
 			a.save(func(d *store.Data) error { d.NoUpdateCheck = !e.autoCheck.Peek(); return nil })
 		})
 	})
@@ -637,7 +656,7 @@ func (a *app) settingsDialog(l look.Look) {
 		// The rest of the window's height, around the title and the buttons.
 		tall := max(320, ui.Current().Size().Peek().Height-170)
 		ui.ScrollView().Label(w.Settings).Style(s.MaxHeight(tall)).Children(func() {
-			ui.Column().Style(s.Gap(10), s.Padding(0, 8, 0, 0)).Children(func() {
+			ui.Column().Style(s.Gap(10), s.Padding(0, 18, 0, 0)).Children(func() {
 				heading := func(text string) {
 					ui.Text(text).Style(muted, s.FontWeight(s.Medium), s.Padding(6, 0, 0))
 				}
@@ -868,7 +887,8 @@ func (a *app) problemBanner(l look.Look) {
 }
 
 // status is where the newest data is from and when.
-func (a *app) status(l look.Look) {
+// brief leaves out that a value is estimated, for where there is no room.
+func (a *app) status(l look.Look, brief bool) {
 	ui.Dynamic(func() {
 		var newest quote.Quote
 		for _, q := range a.prices.Get() {
@@ -878,7 +898,10 @@ func (a *app) status(l look.Look) {
 		}
 		ui.Row().Style(across, s.Gap(6)).Children(func() {
 			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(colorAccent))
-			ui.Text(l.Status(newest)).Style(muted, digits)
+			if brief {
+				newest.Estimated = false
+			}
+			ui.Text(l.Status(newest)).Style(muted, digits, oneRow)
 		})
 	})
 }
@@ -947,7 +970,7 @@ func (a *app) sidebar(c *ui.Context, l look.Look, data store.Data, filter string
 				}
 			}
 		})
-		a.status(l)
+		a.status(l, l.Veiled)
 		textButton("settings", w.Settings, a.openSettings)
 	})
 }

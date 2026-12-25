@@ -43,6 +43,6 @@
 
 数据在 `~/Library/Application Support/pulse/`（`data.json`、备份、汇率和分时缓存、浮窗位置 `float.json`）。`-data <目录>` 可换一处。
 
-卸载：从菜单栏退出，删掉 `Pulse.app`；不想保留数据再删上面的目录。通知权限的条目在“系统设置 → 通知”里。
+卸载：从菜单栏退出，删掉 `Pulse.app`；不想保留数据再删上面的目录。通知权限的条目在“系统设置 → 通知”里。如果下载更新时退出过应用，`/Applications` 里可能留下隐藏目录 `.Pulse.app.update-*`，可以直接删掉（访达里按 ⌘⇧. 显示隐藏项）。
 
 Windows 上数据在 `%APPDATA%\pulse\`；从托盘菜单退出后删掉 `Pulse` 文件夹就卸载了，不想保留数据再删上面的目录。以上 Windows 说明没有在真机上验过。

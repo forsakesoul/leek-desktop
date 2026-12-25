@@ -45,6 +45,7 @@ type updating struct {
 	before   updates.State
 	checking bool
 	manual   bool // the user waits for the check under way
+	install  bool // and for what it finds to be installed
 	started  time.Time
 }
 
@@ -152,7 +153,8 @@ func (a *app) checkUpdate(manual bool) {
 func (a *app) answered(next *found, err error) {
 	u := &a.updating
 	manual := u.manual
-	u.checking, u.manual = false, false
+	install := u.install
+	u.checking, u.manual, u.install = false, false, false
 	v := a.upd.Peek()
 	was := v.State
 	if manual {
@@ -165,9 +167,10 @@ func (a *app) answered(next *found, err error) {
 		u.record.Failed = time.Now()
 	default:
 		u.record.Checked = time.Now()
+		u.next = next // none: what was found before has been taken back
 		if next != nil {
 			version = next.version
-			u.next, v.Version = next, version
+			v.Version = version
 		}
 	}
 	a.keepRecord()
@@ -176,13 +179,17 @@ func (a *app) answered(next *found, err error) {
 	}
 	v.State = updates.AfterCheck(was, version, err, manual)
 	a.setUpdate(v)
+	if install && v.State == updates.Available {
+		a.download()
+	}
 }
 
 // download installs what was found. The app goes on as it is until restarted.
 func (a *app) download() {
 	u := &a.updating
 	next := u.next
-	if next == nil { // it failed before this run: look again
+	if next == nil { // it has failed: what there is may have changed since
+		u.install = true
 		a.checkUpdate(true)
 		return
 	}
@@ -216,6 +223,7 @@ func (a *app) installed(version string, err error) {
 	if err != nil {
 		log.Print("update: ", err)
 		v.State = updates.UpdateFailed
+		a.updating.next = nil
 	} else {
 		a.updating.record.Installing = version
 		a.keepRecord()
@@ -226,18 +234,24 @@ func (a *app) installed(version string, err error) {
 // busy reports whether a dialog holds something that a restart would lose.
 func (a *app) busy() bool {
 	e := &a.edit
-	return e.asking.Peek() || e.naming.Peek() || e.holding.Peek() || e.ruling.Peek() || e.importing.Peek() ||
-		e.settings.Peek() && a.unapplied()
+	return a.picking || e.asking.Peek() || e.naming.Peek() || e.holding.Peek() || e.ruling.Peek() || e.importing.Peek()
 }
 
-// restart starts the version installed, unless something is being filled in,
-// which is shown instead.
+// restart starts the version installed, unless something is being filled in or
+// is not on disk, which is shown instead.
 func (a *app) restart() {
 	if a.upd.Peek().State != updates.Ready || a.updating.relaunch == nil {
 		return
 	}
-	if a.busy() {
-		a.edit.updateNote.Set(func(l look.Look) string { return l.FinishFirst() })
+	var note say
+	switch {
+	case a.busy():
+		note = func(l look.Look) string { return l.FinishFirst() }
+	case a.edit.settings.Peek() && a.unapplied():
+		note = func(l look.Look) string { return l.DoneFirst() }
+	}
+	if note != nil || !a.flush() {
+		a.edit.updateNote.Set(note)
 		a.open()
 		a.wake()
 		return

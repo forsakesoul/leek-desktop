@@ -48,6 +48,8 @@ var (
 	focusable = true
 	onReady   = func(*app) {}
 	onNotify  = func(title, body string, err error) {}
+	// Swapped by tests, which take no key of the system's.
+	registerKey = mygo.GlobalShortcut.Register
 )
 
 // say is a message still to be put into the words of a look.
@@ -72,17 +74,18 @@ type app struct {
 	updating updating
 	upd      *ui.Signal[updateView]
 
-	tray    *mygo.Tray
-	panel   *mygo.Window // nil while closed
-	window  *mygo.Window // nil while closed
-	float   *mygo.Window // nil while off the screen
-	state   floatState
-	over    *ui.Signal[bool]   // the pointer is on the floating panel
-	percent *ui.Signal[string] // the opacity just set, "" later
-	hovers  int                // to drop a lift that the pointer has left
-	fades   int                // to write only the last of a drag
-	timer   *time.Timer
-	release func() // of Power.KeepRunning, nil while idle
+	tray      *mygo.Tray
+	panel     *mygo.Window // nil while closed
+	window    *mygo.Window // nil while closed
+	float     *mygo.Window // nil while off the screen
+	state     floatState
+	over      *ui.Signal[bool]   // the pointer is on the floating panel
+	floatTall int                // the height last given to the floating panel
+	percent   *ui.Signal[string] // the opacity just set, "" later
+	hovers    int                // to drop a lift that the pointer has left
+	fades     int                // to write only the last of a drag
+	timer     *time.Timer
+	release   func() // of Power.KeepRunning, nil while idle
 	// onMain runs a function on the main thread.
 	onMain func(func())
 
@@ -97,6 +100,7 @@ type app struct {
 
 	settingsPath string // VS Code's, to import from
 	picking      bool   // the system's file dialog is up
+	unsaved      bool   // the data in memory is not the data on disk
 
 	judge alert.Judge
 	muted *ui.Signal[bool] // notifications do not get through
@@ -289,6 +293,7 @@ func (a *app) restore() {
 		a.edit.note.Set(saying(err))
 		return
 	}
+	a.unsaved = false
 	a.problem.Set(nil)
 	a.saved.Set(a.data.Clone())
 	a.edit.selected.Set(a.data.MenuBar)
@@ -484,11 +489,13 @@ func (a *app) registerShortcuts() {
 		key string
 		fn  func()
 	}{
-		{keyOr(a.data.ShowKey, showKey), a.summon},
+		// Of two set alike the first wins: a key chosen before there was a
+		// panel has to go on hiding.
 		{keyOr(a.data.HideKey, hideKey), a.toggleHidden},
 		{keyOr(a.data.LookKey, lookKey), func() { a.toggleLook(); a.wake() }},
+		{keyOr(a.data.ShowKey, showKey), a.summon},
 	} {
-		if err := mygo.GlobalShortcut.Register(s.key, s.fn); err != nil {
+		if err := registerKey(s.key, s.fn); err != nil {
 			log.Print(err)
 			a.taken.Set(func(l look.Look) string { return l.Taken(s.key) })
 			continue
@@ -546,12 +553,11 @@ func (a *app) ready() {
 		})
 	}
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
-		a.keepMinutes()
-		a.keepFloat()
+		a.quit()
 		a.tray.Destroy()
 	})
 	mygo.Power.OnResume(func() { a.onMain(a.tick) })
-	mygo.Screen.OnDisplaysChanged(func() { a.onMain(a.fitFloat) })
+	mygo.Screen.OnDisplaysChanged(func() { a.onMain(a.replaceFloat) })
 	a.timer = time.AfterFunc(time.Hour, func() { a.onMain(a.tick) })
 	a.applyMode()
 	a.applyLook()
@@ -561,6 +567,13 @@ func (a *app) ready() {
 	a.startUpdates()
 	a.tick()
 	a.backfill()
+}
+
+// quit keeps what is only in memory.
+func (a *app) quit() {
+	a.flush()
+	a.keepMinutes()
+	a.keepFloat()
 }
 
 // opensAtStart reports whether to show the window unasked: for a problem, or

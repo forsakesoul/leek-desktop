@@ -45,7 +45,7 @@ Mac 在菜单栏标题显示一只股票；Windows 托盘不能直接显示价�
 </td>
 <td width="50%">
 
-<img src="docs/images/panel.png" alt="小面板：五只自选的价格、涨跌幅和走势，以及今日盈亏" width="100%">
+<img src="docs/images/panel.png" alt="小面板：六只自选的价格、涨跌幅和走势，以及今日盈亏" width="100%">
 
 </td>
 </tr>

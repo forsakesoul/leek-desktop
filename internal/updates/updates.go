@@ -32,11 +32,16 @@ const (
 // Where judges the place of the executable exe. writable is asked only of an
 // installed app: asking elsewhere, as of Downloads, can prompt the user.
 func Where(exe string, writable func(dir string) bool) Place {
-	if real, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = real
-	}
 	home, _ := os.UserHomeDir()
-	return where(runtime.GOOS, home, os.TempDir(), exe, writable)
+	// Both in full, or Windows' short names keep them from matching.
+	return where(runtime.GOOS, home, resolve(os.TempDir()), resolve(exe), writable)
+}
+
+func resolve(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	return p
 }
 
 func where(goos, home, temp, exe string, writable func(string) bool) Place {
@@ -167,6 +172,8 @@ func AfterCheck(was State, found string, err error, manual bool) State {
 	switch {
 	case err == nil && found != "":
 		return Available
+	case !manual && err == nil && was == Available: // taken back since
+		return Idle
 	case !manual:
 		return was
 	case err != nil:

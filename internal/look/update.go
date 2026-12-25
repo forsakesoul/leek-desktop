@@ -24,6 +24,10 @@ func (l Look) FinishFirst() string {
 	return l.pick("先处理完打开的对话框，再重启", "Finish the open dialog, then restart")
 }
 
+func (l Look) DoneFirst() string {
+	return l.pick("先点完成或取消，再重启", "Choose Done or Cancel first, then restart")
+}
+
 // UpdateStatus is the small line under the version, "" for none. running is
 // the version this is.
 func (l Look) UpdateStatus(s updates.State, version, running string, percent int, windows bool) string {

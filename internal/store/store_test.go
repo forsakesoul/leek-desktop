@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -35,7 +36,7 @@ func TestSaveKeepsABackup(t *testing.T) {
 	if read(t, path+".bak") != first {
 		t.Error("the .bak is not the file replaced")
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v", info.Mode())
 	}
 	if got := Open(dir); got.MenuBar != "sh000001" || !slices.Equal(got.Stocks, s.Stocks) {

@@ -33,7 +33,11 @@ func (l Look) RulesOff() string {
 
 // NotificationsOff is why no alert gets through.
 func (l Look) NotificationsOff() string {
-	return l.pick("系统不允许通知，提醒弹不出来；请在系统设置里打开", "Notifications are off; allow them in System Settings")
+	where := "Settings"
+	if Mac {
+		where = "System Settings"
+	}
+	return l.pick("系统不允许通知，提醒弹不出来；请在系统设置里打开", "Notifications are off; allow them in "+where)
 }
 
 // AlsoRules is added to the question of a removal that drops rules.

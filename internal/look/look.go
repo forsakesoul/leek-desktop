@@ -7,6 +7,7 @@ package look
 import (
 	"errors"
 	"math"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -79,11 +80,18 @@ var veiledWords = Words{
 	AddHolding: "Set capacity", EditHolding: "Edit capacity", ClearHolding: "Clear capacity",
 }
 
+// Mac is whether this is macOS, which names some things differently.
+var Mac = runtime.GOOS == "darwin"
+
 func (l Look) Words() Words {
+	w := plainWords
 	if l.Veiled {
-		return veiledWords
+		w = veiledWords
 	}
-	return plainWords
+	if !Mac {
+		w.Pin, w.Pinned = l.pick("放托盘", "Pin to tray"), l.pick("已在托盘", "Pinned")
+	}
+	return w
 }
 
 // Markets are the views of one kind of stock, in the order shown.

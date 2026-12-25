@@ -4,7 +4,8 @@
 // as LEEK_NET says: "nosina" hangs Sina, "flap" does every other 20
 // seconds, "off" refuses everything and "drop" does after 15 seconds. SIGUSR1 closes the main window, which
 // automation cannot, SIGUSR2 narrows it and SIGHUP does what the
-// hide shortcut does. LEEK_THEME=light or dark overrides the system's.
+// hide shortcut does; Windows has none of these. LEEK_SHOTS=dir pictures
+// the main window and the panel into dir, then quits. LEEK_THEME=light or dark overrides the system's.
 // Build with -tags smoke.
 package main
 
@@ -13,10 +14,10 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
+	"path/filepath"
 	"time"
 
+	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/plugins/automation"
 	"github.com/egoist/mygo/ui"
 )
@@ -59,24 +60,37 @@ func init() {
 	onReady = func(a *app) {
 		// A trial run never reads the settings of whoever runs it.
 		a.settingsPath = os.Getenv("LEEK_SETTINGS")
-		closing := make(chan os.Signal, 1)
-		signal.Notify(closing, syscall.SIGUSR1, syscall.SIGUSR2, syscall.SIGHUP) // not on Windows
-		go func() {
-			for sig := range closing {
-				a.onMain(func() {
-					switch {
-					case sig == syscall.SIGHUP:
-						a.toggleHidden()
-					case a.window == nil:
-					case sig == syscall.SIGUSR2:
-						a.window.SetSize(620, 520)
-					default:
-						a.window.Close()
-					}
-				})
-			}
-		}()
+		signals(a)
+		if dir := os.Getenv("LEEK_SHOTS"); dir != "" {
+			go shoot(a, dir)
+		}
 	}
 	onNotify = func(title, body string, err error) { log.Print("notify ", title, " | ", body, " | ", err) }
 	transport = broken{transport, os.Getenv("LEEK_NET"), time.Now()}
+}
+
+func shoot(a *app, dir string) {
+	onMain := func(f func()) {
+		done := make(chan struct{})
+		mygo.RunOnMain(func() { f(); close(done) })
+		<-done
+	}
+	time.Sleep(3 * time.Second)
+	onMain(func() { a.open(); a.toggle() })
+	time.Sleep(12 * time.Second) // for the quotes, if any come
+	windows := map[string]*mygo.Window{}
+	onMain(func() { windows["main"], windows["panel"] = a.window, a.panel })
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		log.Fatal(err)
+	}
+	for name, w := range windows {
+		png, err := w.CapturePage()
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, name+".png"), png, 0o600)
+		}
+		if err != nil {
+			log.Fatal(name, ": ", err)
+		}
+	}
+	mygo.App.Quit()
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -404,7 +405,7 @@ func TestAlerts(t *testing.T) {
 	defer apptest.FailNotifications(nil)
 	cross()
 	tt := ui.NewTester(a.mainView, 980, 600)
-	if !a.muted.Peek() || !tt.HasText("Notifications are off; allow them in System Settings") {
+	if !a.muted.Peek() || !tt.HasText(look.Look{Veiled: true}.NotificationsOff()) {
 		t.Errorf("denied: %q", tt.Texts())
 	}
 
@@ -490,7 +491,8 @@ func TestFirstRunExplainsItself(t *testing.T) {
 	data := store.Open(dir)
 	a := newApp(quote.New(&http.Client{Transport: answer("")}, false, nil), data)
 	a.onMain = func(func()) {}
-	const hint = "按 ⌃⌥M 伪装成服务监控，再按一次切回"
+	key, _ := ui.ParseKeyShortcut(lookKey) // ⌃⌥M, or Ctrl+Alt+M
+	hint := "按 " + key.String() + " 伪装成服务监控，再按一次切回"
 	tt := ui.NewTester(a.mainView, 980, 600)
 	if !tt.HasText(hint) || !tt.HasText("伪装时叫 core/600519") {
 		t.Fatalf("first run: %q", tt.Texts())
@@ -591,6 +593,9 @@ func TestAnUnreadableBackupIsNamed(t *testing.T) {
 		t.Errorf("both damaged: %q", tt.Texts())
 	}
 	// A file that only cannot be opened says nothing against its copy.
+	if runtime.GOOS == "windows" {
+		return // where no mode keeps a file from being read
+	}
 	if err := os.WriteFile(filepath.Join(dir, "data.json.bak"), []byte(`{"version":4}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -601,6 +606,22 @@ func TestAnUnreadableBackupIsNamed(t *testing.T) {
 	if tt = ui.NewTester(a.mainView, 980, 600); !errors.Is(a.data.Broken, store.ErrUnreadable) || tt.HasText("move or repair") ||
 		!tt.HasText("previous copy: "+a.data.Backup()) {
 		t.Errorf("unreadable: %v %q", a.data.Broken, tt.Texts())
+	}
+}
+
+func TestTrayAwayFromMacOS(t *testing.T) {
+	defer func(mac bool) { look.Mac = mac }(look.Mac)
+	look.Mac = false
+	a := newTestApp(t)
+	if got := a.tip(); got != a.title() || revealing(got) {
+		t.Errorf("tip %q", got)
+	}
+	a.hidden = true
+	if got := a.tip(); got != look.AppName {
+		t.Errorf("hidden tip %q", got)
+	}
+	if got := (look.Look{}).Words().Pin; got != "放托盘" {
+		t.Errorf("pin %q", got)
 	}
 }
 

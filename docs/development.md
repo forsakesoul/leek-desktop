@@ -21,6 +21,21 @@ for pair in arm64:apple-silicon amd64:intel; do
 done
 ```
 
+## 打包 Windows
+
+只出 64 位 x86 一个包，不签名，不做安装程序。可以在 Mac 上交叉编译。
+
+```sh
+go tool mygo build -platform windows/amd64 -skip-installer -o build/windows
+rm -rf build/Pulse build/Pulse-windows-x64.zip
+cp -R build/windows/windows-amd64 build/Pulse
+(cd build && zip -qrX Pulse-windows-x64.zip Pulse)
+```
+
+## 自动检查
+
+`.github/workflows/check.yml` 在 macOS 和 Windows 上跑 `go vet` 和 `go test -race`，并在 Windows 上启动冒烟版，用 `.github/shots.sh` 截主窗口和小面板，作为 artifact `windows-screenshots` 上传。
+
 ## 自动化驱动
 
 从外部驱动真实应用（环境变量见 `smoke.go`）：

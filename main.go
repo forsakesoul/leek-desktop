@@ -163,9 +163,22 @@ func (a *app) title() string {
 }
 
 func (a *app) retitle() {
-	if a.tray != nil {
-		a.tray.SetTitle(a.title())
+	if a.tray == nil {
+		return
 	}
+	a.tray.SetTitle(a.title())
+	// Only macOS shows a title beside the icon.
+	if !look.Mac {
+		a.tray.SetToolTip(a.tip())
+	}
+}
+
+// tip is what hovering over the icon says where there is no title.
+func (a *app) tip() string {
+	if t := a.title(); t != "" {
+		return t
+	}
+	return look.AppName
 }
 
 // wake draws the open windows again.
@@ -334,13 +347,18 @@ func (a *app) open() {
 		a.toggleHidden()
 	}
 	if a.window == nil {
+		// Elsewhere the window buttons would sit over the detail.
+		bar := mygo.TitleBarDefault
+		if look.Mac {
+			bar = mygo.TitleBarHiddenInset
+		}
 		a.window = mygo.NewWindow(mygo.WindowOptions{
 			Title:             look.AppName,
 			Width:             980,
 			Height:            600,
 			MinWidth:          600,
 			MinHeight:         540,
-			TitleBarStyle:     mygo.TitleBarHiddenInset,
+			TitleBarStyle:     bar,
 			ContentProtection: !a.data.Unprotected,
 			Content:           ui.View(a.mainView),
 		})

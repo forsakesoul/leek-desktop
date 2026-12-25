@@ -4,11 +4,13 @@
 
 # Pulse
 
-**菜单栏看盘应用，可以一键伪装成服务监控**
+**菜单栏（Windows 是托盘）看盘应用，可以一键伪装成服务监控**
 
-[下载（苹果芯片）](https://github.com/forsakesoul/leek-desktop/releases/latest/download/Pulse-macos-apple-silicon.zip) · [下载（Intel）](https://github.com/forsakesoul/leek-desktop/releases/latest/download/Pulse-macos-intel.zip)
+Mac：[下载（苹果芯片）](https://github.com/forsakesoul/leek-desktop/releases/latest/download/Pulse-macos-apple-silicon.zip) · [下载（Intel）](https://github.com/forsakesoul/leek-desktop/releases/latest/download/Pulse-macos-intel.zip)
 
-不知道选哪个：点左上角苹果菜单 →“关于本机”，写着 M 开头的是苹果芯片。
+Windows：[下载（64 位）](https://github.com/forsakesoul/leek-desktop/releases/latest/download/Pulse-windows-x64.zip)
+
+Mac 不知道选哪个：点左上角苹果菜单 →“关于本机”，写着 M 开头的是苹果芯片。
 
 [安装](#安装) · [第一次使用](#第一次使用) · [文档](#文档)
 
@@ -24,7 +26,7 @@
 
 ### 一键伪装
 
-按 ⌃⌥M，名称换成别名，价格写成毫秒，涨跌不上颜色，持仓数字遮住。按住 ⌥ 临时看真实内容。
+按 ⌃⌥M（Windows 是 Ctrl+Alt+M），名称换成别名，价格写成毫秒，涨跌不上颜色，持仓数字遮住。按住 ⌥（Windows 是 Alt）临时看真实内容。
 
 </td>
 <td width="50%">
@@ -38,7 +40,7 @@
 
 ### 菜单栏和小面板
 
-菜单栏标题显示一只股票。左键点开小面板看全部自选，右键出菜单。
+Mac 在菜单栏标题显示一只股票；Windows 托盘不能直接显示价格文字，鼠标悬停图标时显示。左键点开小面板看全部自选，右键出菜单。
 
 </td>
 <td width="50%">
@@ -82,11 +84,14 @@
 - **品种**：A 股（含指数、ETF、北交所）、港股、美股、国内和海外期货、场外基金
 - **换源**：新浪不通时自动换腾讯，界面显示当前数据源和时间
 - **导入**：从 VS Code 的韭菜盒子插件 `settings.json` 导入自选、持仓和提醒
-- **全部隐藏**：⌃⌥H 隐藏或恢复
+- **全部隐藏**：⌃⌥H（Windows 是 Ctrl+Alt+H）隐藏或恢复
 
 ## 支持范围与限制
 
-- 目前只提供 macOS 13 及以上的安装包。
+- 支持 macOS 13 及以上、Windows 10 / 11 64 位。
+- Windows 托盘不能直接显示价格文字。
+- Windows 版没有签名，首次运行会有 SmartScreen 提示。
+- Windows 版只在 GitHub 的自动检查机上启动并截过图，没有在真机上验过：托盘、通知、快捷键、防截屏都未验证。
 - 货币基金不计算盈亏；期货和指数不能录持仓。
 - 电脑睡眠期间的分时走势会缺一段。
 - 防截屏不保证有效。
@@ -95,15 +100,17 @@
 
 ## 安装
 
-按自己的芯片[下载](https://github.com/forsakesoul/leek-desktop/releases/latest) zip，解压后把 `Pulse.app` 拖进“应用程序”，双击打开。
+**Mac**：按自己的芯片[下载](https://github.com/forsakesoul/leek-desktop/releases/latest) zip，解压后把 `Pulse.app` 拖进“应用程序”，双击打开。
 
 发布包已签名并公证。自己构建的只有 ad-hoc 签名，拿到别的 Mac 上会被拦下：到“系统设置 → 隐私与安全性”，在页面下方点“仍要打开”。
+
+**Windows**：下载 `Pulse-windows-x64.zip`，解压出 `Pulse` 文件夹，放到任意位置，双击 `Pulse.exe`。出现 SmartScreen 提示时点“更多信息 → 仍要运行”。
 
 ## 第一次使用
 
 1. 打开应用，会显示主窗口，是看盘外观，顶部提示怎么切换。
 2. 在搜索框里输代码或名称，添加自选。
-3. 关掉主窗口，之后从菜单栏图标进入。
+3. 关掉主窗口，之后从菜单栏（Windows 是托盘）图标进入。
 
 第一次提醒触发时，系统会询问是否允许通知。
 

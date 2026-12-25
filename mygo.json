@@ -4,6 +4,6 @@
   "version": "0.0.3",
   "out": "build",
   "resources": ["LICENSE", "THIRD_PARTY_NOTICES.md"],
-  "macos": {"signCommand": "scripts/sign-macos.sh %1"},
+  "macos": {"signCommand": "scripts/sign-macos.sh %1", "infoPlist": {"LSUIElement": true}},
   "updates": {"publicKey": "5v4fAjyfqfomc3wDJmamlT4uWavlNtRcaJj9Tx1k5YM=", "github": "forsakesoul/leek-desktop", "deltas": 0}
 }

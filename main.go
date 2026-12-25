@@ -612,9 +612,54 @@ func (a *app) quit() {
 	a.keepFloat()
 }
 
-// opensAtStart reports whether to show the window unasked: for a problem, or
-// for the hint of a first run, which the veiled look does not show.
-func opensAtStart(s *store.Store) bool { return s.Broken != nil || s.Plain && s.Hint }
+// The events that ask for the window, apart so that tests can send them.
+var (
+	// onActivate hears the icon of a running app opened again on macOS, from
+	// Finder or the Launchpad. Clicks in the app, on the menu bar icon and
+	// global shortcuts do not count.
+	onActivate          = func(fn func()) { mygo.App.OnActivate(func(bool) { fn() }) } // the floating panel counts as a visible window
+	onSecondInstance    = func(fn func()) { mygo.App.OnSecondInstance(func([]string, string) { fn() }) }
+	onNotificationClick = func(fn func(id string)) { mygo.App.OnNotificationClick(fn) }
+)
+
+// launch is what brings the window up.
+type launch struct {
+	app     *app   // nil until ready
+	clicked string // the notification clicked before that
+}
+
+func listen() *launch {
+	l := &launch{}
+	reopen := func() {
+		if l.app != nil {
+			l.app.open()
+		}
+	}
+	onActivate(reopen)
+	onSecondInstance(reopen)
+	// A click may be what launched the app, and comes before it is ready.
+	onNotificationClick(func(id string) {
+		if l.app == nil {
+			l.clicked = id
+			return
+		}
+		l.app.showNotified(id)
+	})
+	return l
+}
+
+// ready opens the window of an app that was started by hand, which also ends
+// everything being hidden. One started at login shows only its icon, unless
+// there is a problem to tell of.
+func (l *launch) ready(a *app, atLogin bool) {
+	l.app = a
+	switch {
+	case l.clicked != "":
+		a.showNotified(l.clicked)
+	case !atLogin || a.data.Broken != nil:
+		a.open()
+	}
+}
 
 // dataDir is what -data names, or else a directory of the user's settings.
 func dataDir(args []string) (string, error) {
@@ -643,33 +688,14 @@ func main() {
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 	// The menu bar outlives every window.
 	mygo.App.OnWindowAllClosed(func() {})
-	var a *app
-	mygo.App.OnSecondInstance(func([]string, string) {
-		if a != nil {
-			a.open()
-		}
-	})
-	// A click may be what launched the app, and comes before it is ready.
-	clicked := ""
-	mygo.App.OnNotificationClick(func(id string) {
-		if a == nil {
-			clicked = id
-			return
-		}
-		a.showNotified(id)
-	})
+	l := listen()
 	mygo.App.WhenReady(func() {
 		data := store.Open(dir)
 		client := &http.Client{Transport: transport}
-		a = newApp(quote.New(client, data.SinaDown(), data.SetSinaDown), data)
+		a := newApp(quote.New(client, data.SinaDown(), data.SetSinaDown), data)
 		a.ready()
 		onReady(a)
-		if opensAtStart(data) {
-			a.open()
-		}
-		if clicked != "" {
-			a.showNotified(clicked)
-		}
+		l.ready(a, mygo.App.WasOpenedAtLogin())
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

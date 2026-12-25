@@ -600,16 +600,12 @@ func TestHiddenNotifiesVeiled(t *testing.T) {
 func TestSwitchingEndsTheHint(t *testing.T) {
 	a := newApp(quote.New(&http.Client{Transport: answer("")}, false, nil), store.Open(t.TempDir()))
 	a.onMain = func(func()) {}
-	if !opensAtStart(a.data) {
-		t.Fatal("a first run shows nothing")
+	if !a.data.Hint {
+		t.Fatal("a first run has no hint")
 	}
 	a.toggleLook()
-	if a.data.Hint || opensAtStart(a.data) {
-		t.Error("still opens unasked")
-	}
-	a.data.Hint = true // as a file of 0.2.1 may have it
-	if opensAtStart(a.data) {
-		t.Error("opens veiled for a hint it cannot show")
+	if a.data.Hint {
+		t.Error("the hint stays")
 	}
 }
 

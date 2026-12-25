@@ -1,14 +1,19 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"leek-desktop/internal/store"
 )
 
 func rowPoint(t *testing.T, tt *ui.Tester, name string) ui.Point {
@@ -147,4 +152,141 @@ func TestANoticeForACodeTakenOffOpensTheWindowAlone(t *testing.T) {
 			t.Error(a.edit.opened.Peek(), a.edit.filter.Peek())
 		}
 	})
+}
+
+// stocked has ten funds in a group, each held and with a rule, so that the
+// detail of any of them has every button.
+func stocked(t *testing.T, width float32, plain bool) (*app, *ui.Tester, *time.Time) {
+	a, tt, _ := window(t, width)
+	at := time.Now()
+	a.now = func() time.Time { return at }
+	a.data.Plain = plain
+	a.data.Hint = false
+	var codes []string
+	for i := range 10 {
+		code := "11001" + strconv.Itoa(i)
+		codes = append(codes, code)
+		a.data.SetHolding(code, store.Holding{Quantity: 100, Cost: 1})
+		a.data.Alerts.Rules = map[string][]store.Rule{}
+	}
+	a.data.FundGroups = []store.Group{{Name: "g", Codes: codes}}
+	for _, code := range append(codes, "sh600519", "hk00700") {
+		if err := a.data.AddRule(code, store.Rule{Target: 9}); err != nil {
+			t.Fatal(err)
+		}
+		a.data.SetHolding(code, store.Holding{Quantity: 100, Cost: 1})
+	}
+	a.saved.Set(a.data.Clone())
+	tt.Advance(time.Second)
+	return a, tt, &at
+}
+
+func untouched(t *testing.T, a *app, was string, at string) bool {
+	t.Helper()
+	now, err := json.Marshal(a.data.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &a.edit
+	asked := e.asking.Peek() || e.naming.Peek() || e.holding.Peek() || e.ruling.Peek()
+	if string(now) != was || asked {
+		t.Errorf("%s: changed %v, asked %v", at, string(now) != was, asked)
+		return false
+	}
+	return true
+}
+
+func TestDoubleClickingAnyRowTouchesNothing(t *testing.T) {
+	for _, width := range []float32{700, wideW} {
+		for _, plain := range []bool{false, true} {
+			for _, filter := range []string{"g0", "all"} {
+				a, tt, at := stocked(t, width, plain)
+				a.edit.filter.Set(filter)
+				tt.Advance(time.Second)
+				names := shown(a.data.Data, filter)
+				was, _ := json.Marshal(a.data.Data)
+				var rows []ui.Rect
+				for _, code := range names {
+					name := a.look().Row(quoteOf(a.prices.Peek(), code), a.data.Aliases[code]).Name
+					if r, ok := tt.Find(name); ok {
+						rows = append(rows, r)
+					}
+				}
+				if len(rows) < 7 {
+					t.Fatal(len(rows), tt.Texts())
+				}
+				for _, r := range rows {
+					for x := r.X + 4; x < width; x += 24 {
+						a.closeDetail()
+						*at = at.Add(time.Second)
+						tt.Advance(time.Second)
+						p := ui.Point{X: x, Y: r.Y + r.H/2}
+						tt.ClickCount(p, 1)
+						*at = at.Add(150 * time.Millisecond)
+						tt.ClickCount(p, 2)
+						if !untouched(t, a, string(was), fmt.Sprintf("%v plain %v %s at %v", width, plain, filter, p)) {
+							return
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestTheButtonsOfADetailJustOpenedWait(t *testing.T) {
+	a, tt, at := stocked(t, 700, true)
+	a.edit.filter.Set("g0")
+	w := a.look().Words()
+	const code = "110011"
+	open := func() {
+		a.closeDetail()
+		*at = at.Add(time.Second)
+		a.tap(code)
+		tt.Advance(time.Second)
+	}
+	open()
+	was, _ := json.Marshal(a.data.Data)
+	// The first "Remove" is that of the rule, the last that of the code.
+	for _, label := range []string{w.Pin, w.Rename, w.Remove, w.EditHolding, a.look().AddRule()} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		untouched(t, a, string(was), label)
+	}
+	last := func() ui.Point {
+		var p ui.Point
+		for _, n := range tt.AccessAll() {
+			if n.Name == w.Remove && n.Role == ui.RoleButton {
+				p = ui.Point{X: n.Bounds.X + n.Bounds.W/2, Y: n.Bounds.Y + n.Bounds.H/2}
+			}
+		}
+		return p
+	}
+	tt.ClickAt(last())
+	untouched(t, a, string(was), "remove the code")
+
+	*at = at.Add(doubleClick)
+	for label, asked := range map[string]*ui.Signal[bool]{w.Rename: a.edit.naming, w.EditHolding: a.edit.holding, a.look().AddRule(): a.edit.ruling} {
+		press(t, tt, label)
+		if !asked.Peek() {
+			t.Error(label, "asks nothing later")
+		}
+		asked.Set(false)
+		tt.Advance(time.Second)
+	}
+	press(t, tt, w.Remove)
+	if len(a.data.Alerts.Rules[code]) != 0 {
+		t.Error("the rule is not removed later")
+	}
+	press(t, tt, w.Pin)
+	if a.data.MenuBar != code {
+		t.Error("not pinned later")
+	}
+	tt.Advance(time.Second)
+	tt.ClickAt(last())
+	tt.Advance(time.Second)
+	if !a.edit.asking.Peek() && slices.Contains(a.data.FundGroups[0].Codes, code) {
+		t.Error("the code is not removed later")
+	}
 }

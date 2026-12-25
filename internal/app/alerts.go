@@ -109,16 +109,16 @@ func (a *app) rulesOf(l look.Look, code string) {
 		for i, r := range rules {
 			ui.Row().Style(across, s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
 				ui.Text(l.Rule(r)).Style(digits)
-				ui.Button(l.Words().Remove).Key("rule-" + strconv.Itoa(i)).OnClick(func() {
+				ui.Button(l.Words().Remove).Key("rule-" + strconv.Itoa(i)).OnClick(a.calm(func() {
 					a.change(func(d *store.Data) error { d.RemoveRule(code, r); return nil })
-				}).Style(small)
+				})).Style(small)
 			})
 		}
 		if len(rules) > 0 && data.Alerts.Off {
 			ui.Text(l.RulesOff()).Style(muted)
 		}
 		ui.Row().Children(func() {
-			ui.Button(l.AddRule()).Key("add-rule").OnClick(func() { a.addRule(code) }).Style(small)
+			ui.Button(l.AddRule()).Key("add-rule").OnClick(a.calm(func() { a.addRule(code) })).Style(small)
 		})
 	})
 }

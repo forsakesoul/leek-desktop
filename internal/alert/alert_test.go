@@ -110,19 +110,50 @@ func TestQuietTimeIsWallClock(t *testing.T) {
 	}
 }
 
+// A coin's source turns the date and the base apart, in either order.
 func TestACoinsDayTurnsWithItsBase(t *testing.T) {
-	quoted := func(at time.Time, price, prev float64) quote.Quote {
-		return quote.Quote{Code: "cc_btc", Price: price, PrevClose: prev, Percent: (price - prev) / prev * 100, Time: at, Source: quote.Sina}
+	eve := time.Date(2026, 12, 24, 23, 58, 0, 0, time.UTC)
+	quoted := func(minute int, price, prev float64) quote.Quote {
+		return quote.Quote{Code: "cc_btc", Price: price, PrevClose: prev, Percent: (price - prev) / prev * 100, Time: eve.Add(time.Duration(minute) * time.Minute), Source: quote.Sina}
 	}
-	eve := time.Date(2026, 12, 24, 15, 59, 0, 0, time.UTC) // 23:59 in China
-	turn := eve.Add(8*time.Hour + time.Minute)             // 00:00 UTC
-	rules := []store.Rule{{Change: true, Target: 5}, {Target: 200}}
-	got := run("cc_btc", rules,
-		quoted(eve, 106, 100),
-		quoted(turn, 107, 100), // still against the day before
-		quoted(turn.Add(time.Minute), 107, 100),
-		quoted(turn.Add(2*time.Minute), 113, 106))
-	if len(got[1]) != 0 || len(got[2]) != 0 || !slices.Equal(got[3], rules[:1]) {
-		t.Error(got)
+	rise := store.Rule{Change: true, Target: 5}
+	price := store.Rule{Target: 112}
+	for _, c := range []struct {
+		name   string
+		rounds []quote.Quote
+		told   map[int]store.Rule // by round
+	}{
+		{"the date first", []quote.Quote{quoted(0, 106, 100), quoted(3, 107, 100), quoted(4, 107, 106), quoted(5, 113, 106)},
+			map[int]store.Rule{3: rise}},
+		{"the base first", []quote.Quote{quoted(0, 106, 100), quoted(1, 106, 106), quoted(3, 106, 106), quoted(4, 113, 106)},
+			map[int]store.Rule{3: rise}},
+		{"both at once", []quote.Quote{quoted(0, 100, 100), quoted(3, 113, 106), quoted(4, 113, 106)},
+			map[int]store.Rule{1: rise}},
+		{"the same base two days", []quote.Quote{quoted(0, 100, 100), quoted(3, 106, 100), quoted(4, 107, 100)},
+			map[int]store.Rule{1: rise}},
+		{"above it already, the base the same", []quote.Quote{quoted(0, 106, 100), quoted(3, 107, 100)},
+			map[int]store.Rule{}},
+	} {
+		for i, told := range run("cc_btc", []store.Rule{rise}, c.rounds...) {
+			var want []store.Rule
+			if r, ok := c.told[i]; ok {
+				want = []store.Rule{r}
+			}
+			if !slices.Equal(told, want) {
+				t.Errorf("%s: round %d told %v, want %v", c.name, i, told, want)
+			}
+		}
+		// A price rule knows nothing of days.
+		var times int
+		for _, told := range run("cc_btc", []store.Rule{price}, c.rounds...) {
+			times += len(told)
+		}
+		want := 0
+		if c.rounds[len(c.rounds)-1].Price >= price.Target {
+			want = 1
+		}
+		if times != want {
+			t.Errorf("%s: the price told %d times, want %d", c.name, times, want)
+		}
 	}
 }

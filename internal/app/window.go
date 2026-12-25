@@ -413,7 +413,7 @@ func (a *app) holdingOf(l look.Look, code string) {
 			}
 		})
 		ui.Row().Children(func() {
-			ui.Button(label).Key("holding").OnClick(func() { a.editHolding(code) }).Style(small)
+			ui.Button(label).Key("holding").OnClick(a.calm(func() { a.editHolding(code) })).Style(small)
 		})
 	})
 }
@@ -1432,10 +1432,10 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 			if code == data.MenuBar {
 				ui.Button(w.Pinned).Key("pin").Disabled(true).Style(small)
 			} else {
-				ui.Button(w.Pin).Key("pin").OnClick(func() { a.pin(code) }).Style(small)
+				ui.Button(w.Pin).Key("pin").OnClick(a.calm(func() { a.pin(code) })).Style(small)
 			}
-			ui.Button(w.Rename).Key("rename").OnClick(func() { a.rename(code) }).Style(small)
-			ui.Button(w.Remove).Key("remove").OnClick(func() { a.remove(filter, code) }).Style(small)
+			ui.Button(w.Rename).Key("rename").OnClick(a.calm(func() { a.rename(code) })).Style(small)
+			ui.Button(w.Remove).Key("remove").OnClick(a.calm(func() { a.remove(filter, code) })).Style(small)
 		})
 	})
 }
@@ -1788,4 +1788,14 @@ func windowMark(label string) {
 	ui.Box().Label(label).Tooltip(label).Style(s.Width(11), s.Height(9), s.Shrink(0), s.Radius(2), s.BorderWidth(1.2), s.BorderColor(s.Palette.TextMuted)).Draw(func(p *ui.Painter, r ui.Rect) {
 		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 3}, p.Theme().TextMuted, 0)
 	})
+}
+
+// calm is fn for a button of the detail that saves or asks: it does nothing
+// while the click may be the second of a double click on a row.
+func (a *app) calm(fn func()) func() {
+	return func() {
+		if !a.justTapped() {
+			fn()
+		}
+	}
 }

@@ -692,6 +692,8 @@ func TestOptionShowsWhatIsReal(t *testing.T) {
 
 func TestEditing(t *testing.T) {
 	a := newTestApp(t)
+	at := time.Now()
+	a.now = func() time.Time { at = at.Add(time.Second); return at } // no button is pressed as a row opens
 	tt := ui.NewTester(a.mainView, 980, 600)
 	click := func(label string) {
 		t.Helper()

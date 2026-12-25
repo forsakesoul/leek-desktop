@@ -16,6 +16,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"leek-desktop/internal/logs"
 	"leek-desktop/internal/look"
 	"leek-desktop/internal/pnl"
 	"leek-desktop/internal/quote"
@@ -83,6 +84,7 @@ type editor struct {
 	autoCheck        *ui.Signal[bool]
 	loginNote        *ui.Signal[say]
 	updateNote       *ui.Signal[say] // why a restart did not happen
+	logNote          *ui.Signal[say] // why the logs were not exported
 	showKey          *ui.Signal[ui.KeyShortcut]
 	hideKey, lookKey *ui.Signal[ui.KeyShortcut]
 	prevKey, nextKey *ui.Signal[ui.KeyShortcut]
@@ -105,6 +107,7 @@ func newEditor() editor {
 		prevKey: ui.NewSignal(ui.KeyShortcut{}), nextKey: ui.NewSignal(ui.KeyShortcut{}),
 		mode: ui.NewSignal(0), tones: ui.NewSignal(0), choosing: ui.NewSignal(false), quiet: ui.NewSignal(false), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
 		loginNote: ui.NewSignalFunc(say(nil), nil), updateNote: ui.NewSignalFunc(say(nil), nil),
+		logNote: ui.NewSignalFunc(say(nil), nil),
 	}
 }
 
@@ -566,6 +569,7 @@ func (a *app) openSettings() {
 	e.atLogin.Set(mygo.App.OpenAtLogin())
 	e.loginNote.Set(nil)
 	e.updateNote.Set(nil)
+	e.logNote.Set(nil)
 	e.autoCheck.Set(!a.data.NoUpdateCheck)
 	e.settings.Set(true)
 }
@@ -770,8 +774,14 @@ func (a *app) settingsDialog(l look.Look) {
 					}
 				})
 				row(l.AlertRules(), "", func() { ui.Switch(e.alerting, "").Label(l.AlertRules()) })
-				ui.Row().Children(func() {
+				ui.Row().Style(s.Gap(8)).Children(func() {
 					ui.Button(l.ImportEntry()).Key("open-import").OnClick(a.openImport).Style(small)
+					ui.Button(w.ExportLogs).Key("export-logs").OnClick(a.exportLogs).Style(small)
+				})
+				ui.Dynamic(func() {
+					if n := e.logNote.Get(); n != nil {
+						ui.Text(n(l)).Style(muted)
+					}
 				})
 				a.comparison(l)
 			})
@@ -838,6 +848,28 @@ func (a *app) pickImport() {
 			if len(paths) > 0 {
 				a.loadImport(paths[0])
 			}
+		})
+	}()
+}
+
+// exportLogs puts the logs in a file of the user's choosing.
+func (a *app) exportLogs() {
+	options := mygo.SaveDialogOptions{Parent: a.window, DefaultPath: "pulse-logs.txt"}
+	// As pickImport: the dialog waits for the main thread.
+	a.picking = true
+	go func() {
+		path, err := askSave(options)
+		a.onMain(func() {
+			a.picking = false
+			if err == nil && path != "" {
+				err = logs.Export(path, a.logDir, mygo.App.Version())
+			}
+			a.edit.logNote.Set(nil)
+			if err != nil {
+				log.Print(err)
+				a.edit.logNote.Set(func(l look.Look) string { return l.NotExported(err) })
+			}
+			a.wake()
 		})
 	}()
 }

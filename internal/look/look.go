@@ -60,6 +60,7 @@ type Words struct {
 	Choose, ShowAll, PanelNote, ShowInPanel, InPanel string
 	MenuBar, QuietClosed                             string
 	PrevCode, NextCode, StepKeys                     string
+	ExportLogs                                       string
 	// Of a rise and a fall, plain only.
 	Tones     string
 	ToneNames [3]string
@@ -84,7 +85,8 @@ var plainWords = Words{
 	Choose: "挑选", ShowAll: "全部显示", PanelNote: "浮窗也只显示这几只", ShowInPanel: "在浮窗里显示", InPanel: "浮窗里有",
 	MenuBar: "菜单栏", QuietClosed: "休市时只留图标",
 	PrevCode: "上一只", NextCode: "下一只", StepKeys: "菜单栏上一只 / 下一只",
-	Tones: "涨跌色", ToneNames: [3]string{"红涨绿跌", "绿涨红跌", "不上色"},
+	ExportLogs: "导出日志",
+	Tones:      "涨跌色", ToneNames: [3]string{"红涨绿跌", "绿涨红跌", "不上色"},
 }
 
 var veiledWords = Words{
@@ -106,6 +108,7 @@ var veiledWords = Words{
 	Choose: "Choose", ShowAll: "Show all", PanelNote: "Also in the floating panel", ShowInPanel: "Show in panel", InPanel: "In panel",
 	MenuBar: "Menu bar", QuietClosed: "Icon only when idle",
 	PrevCode: "Previous service", NextCode: "Next service", StepKeys: "Previous / next service",
+	ExportLogs: "Export logs",
 }
 
 // Mac is whether this is macOS, which names some things differently.
@@ -517,6 +520,11 @@ func (l Look) Error(err error) string {
 		}
 	}
 	return l.pick(err.Error(), "request failed")
+}
+
+// NotExported is a failure to write the logs out.
+func (l Look) NotExported(err error) string {
+	return l.pick("导出失败："+err.Error(), "could not write that file")
 }
 
 // NotSaved is a failure to write the data file.

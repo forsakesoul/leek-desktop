@@ -20,6 +20,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"leek-desktop/internal/alert"
+	"leek-desktop/internal/logs"
 	"leek-desktop/internal/look"
 	"leek-desktop/internal/quote"
 	"leek-desktop/internal/store"
@@ -55,6 +56,8 @@ var (
 	focusable = true
 	onReady   = func(*app) {}
 	onNotify  = func(title, body string, err error) {}
+	// Swapped by tests, which have no dialog of the system's.
+	askSave = mygo.Dialog.Save
 	// Swapped by tests, which take no key of the system's.
 	registerKey = mygo.GlobalShortcut.Register
 )
@@ -113,6 +116,7 @@ type app struct {
 	shows func() bool     // there is a chart to ask for
 
 	settingsPath string // VS Code's, to import from
+	logDir       string // "" logs nowhere but to stderr
 	picking      bool   // the system's file dialog is up
 	unsaved      bool   // the data in memory is not the data on disk
 
@@ -762,6 +766,13 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
+	logDir, err := mygo.App.Path(mygo.PathLogs)
+	if err == nil {
+		// The file first: it never fails, and Windows may have no stderr.
+		log.SetOutput(io.MultiWriter(logs.New(logDir), os.Stderr))
+	} else {
+		log.Print(err)
+	}
 	dir, err := dataDir(os.Args[1:])
 	if err != nil {
 		log.Fatal(err)
@@ -774,6 +785,7 @@ func main() {
 		data := store.Open(dir)
 		client := &http.Client{Transport: transport}
 		a := newApp(quote.New(client, data.SinaDown(), data.SetSinaDown), data)
+		a.logDir = logDir
 		a.ready()
 		onReady(a)
 		l.ready(a, mygo.App.WasOpenedAtLogin())

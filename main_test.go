@@ -67,6 +67,7 @@ func newTestApp(t *testing.T) *app {
 	}
 	a.prices.Set(prices)
 	a.series.Set(series)
+	a.openCode(data.MenuBar) // most tests look at a detail
 	return a
 }
 
@@ -533,6 +534,7 @@ func TestFirstRunExplainsItself(t *testing.T) {
 	a.onMain = func(func()) {}
 	key, _ := ui.ParseKeyShortcut(lookKey) // ⌃⌥M, or Ctrl+Alt+M
 	hint := "按 " + key.String() + " 伪装成服务监控，再按一次切回"
+	a.openCode(a.data.MenuBar)
 	tt := ui.NewTester(a.mainView, 980, 600)
 	if !tt.HasText(hint) || !tt.HasText("伪装时叫 core/proxy") {
 		t.Fatalf("first run: %q", tt.Texts())
@@ -738,11 +740,17 @@ func TestEditing(t *testing.T) {
 	}
 	click("Cancel")
 
-	// The arrows move the selection, which the detail follows.
+	// The arrows move the mark, and Enter opens what is marked.
+	a.closeDetail()
 	click("core/gzmt")
 	tt.Key(0, ui.KeyDown)
-	if got := a.edit.selected.Peek(); got != "sh000001" {
-		t.Errorf("selected %q", got)
+	if got := a.edit.selected.Peek(); got != "sh000001" || a.edit.opened.Peek() != "sh600519" {
+		t.Errorf("selected %q, open %q", got, a.edit.opened.Peek())
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Advance(time.Second)
+	if got := a.edit.opened.Peek(); got != "sh000001" {
+		t.Errorf("open %q", got)
 	}
 	click("Rename")
 	a.edit.name.Set("index")

@@ -1,0 +1,301 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"leek-desktop/internal/store"
+)
+
+const (
+	wideW   = 980
+	narrowW = 700
+)
+
+// window is the main window with nothing open, and what it shows: "L" the
+// list, "D" the detail, with the code it is of.
+func window(t *testing.T, width float32) (a *app, tt *ui.Tester, is func(step, panes, code string)) {
+	a = newTestApp(t)
+	at := time.Now()
+	a.now = func() time.Time { at = at.Add(time.Second); return at } // no click follows another at once
+	a.closeDetail()
+	tt = ui.NewTester(a.mainView, width, 700)
+	tt.Advance(time.Second)
+	return a, tt, func(step, panes, code string) {
+		t.Helper()
+		tt.Advance(time.Second)
+		got := ""
+		if _, ok := tt.Find("Add service…"); ok {
+			got = "L"
+		}
+		if tt.HasText("Add alert rule") {
+			got += "D"
+		}
+		opened := a.edit.opened.Peek()
+		if got != panes || opened != code || a.edit.selected.Peek() != code {
+			t.Errorf("%s: %q of %q, marked %q; want %q of %q", step, got, opened, a.edit.selected.Peek(), panes, code)
+		}
+	}
+}
+
+func press(t *testing.T, tt *ui.Tester, name string) {
+	t.Helper()
+	tt.Advance(time.Second)
+	if err := tt.Click(name); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+}
+
+// The table of what each way of doing does, a column at a time.
+func TestAWideWindowWithNothingOpen(t *testing.T) {
+	_, tt, is := window(t, wideW)
+	is("at first", "L", "")
+	if _, ok := tt.Find("Hide list"); ok {
+		t.Error("a button to hide the list with nothing beside it")
+	}
+	tt.Key(0, ui.KeyEscape)
+	is("Esc", "L", "")
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.HoldModifiers(0)
+	is("search", "L", "")
+	if !tt.Focused("Add service…") {
+		t.Error("the search has no keyboard")
+	}
+	press(t, tt, "edge")
+	is("another view", "L", "")
+	tt.Resize(narrowW, 700)
+	is("narrowed", "L", "")
+	tt.Resize(wideW, 700)
+	is("widened", "L", "")
+	press(t, tt, "edge/txkg")
+	is("a row", "LD", "hk00700")
+}
+
+func TestAWideWindowWithTheDetailOpen(t *testing.T) {
+	a, tt, is := window(t, wideW)
+	press(t, tt, "core/gzmt")
+	is("a row", "LD", "sh600519")
+	press(t, tt, "edge/txkg")
+	is("another row", "LD", "hk00700")
+	clickAt := func(name string) {
+		t.Helper()
+		r, _ := tt.Find(name) // the list is first: the detail has the name too
+		tt.ClickAt(ui.Point{X: r.X + 4, Y: r.Y + r.H/2})
+	}
+	clickAt("edge/txkg")
+	is("the same row", "L", "")
+	press(t, tt, "core/gzmt")
+	press(t, tt, "Close")
+	is("×", "L", "")
+	press(t, tt, "core/gzmt")
+	tt.Key(0, ui.KeyEscape)
+	is("Esc", "L", "")
+	press(t, tt, "core/gzmt")
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.HoldModifiers(0)
+	is("search", "LD", "sh600519")
+	if !tt.Focused("Add service…") {
+		t.Error("the search has no keyboard")
+	}
+	// Esc takes one layer at a time: what is typed first.
+	tt.Type("x")
+	tt.Key(0, ui.KeyEscape)
+	is("Esc over a search", "LD", "sh600519")
+	// And a dialog before anything.
+	press(t, tt, "Rename")
+	tt.Key(0, ui.KeyEscape)
+	is("Esc over a dialog", "LD", "sh600519")
+	if a.edit.naming.Peek() {
+		t.Error("the dialog stays")
+	}
+	press(t, tt, "core")
+	is("a view that has it", "LD", "sh600519")
+	press(t, tt, "edge")
+	is("a view without it", "L", "")
+	press(t, tt, "All services")
+	press(t, tt, "core/gzmt")
+	tt.Resize(narrowW, 700)
+	is("narrowed", "D", "sh600519")
+}
+
+func TestAWideWindowWithTheListPutAway(t *testing.T) {
+	a, tt, is := window(t, wideW)
+	m := 0
+	away := func() {
+		t.Helper()
+		if a.edit.opened.Peek() == "" {
+			press(t, tt, "core/gzmt")
+		}
+		press(t, tt, "Hide list")
+		m++
+		is("put away "+string(rune('0'+m)), "D", "sh600519")
+	}
+	away()
+	if !tt.HasText("1 / 8") {
+		t.Errorf("no place in the view: %q", tt.Texts())
+	}
+	press(t, tt, "Previous service")
+	is("before the first", "D", "110022")
+	press(t, tt, "Next service")
+	is("after the last", "D", "sh600519")
+	press(t, tt, "Show list")
+	is("brought back", "LD", "sh600519")
+	away()
+	press(t, tt, "Close")
+	is("×", "L", "")
+	away()
+	tt.MoveTo(ui.Point{X: 40, Y: 600}) // off the button, whose tip would go first
+	tt.Key(0, ui.KeyEscape)
+	is("Esc", "L", "")
+	away()
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.HoldModifiers(0)
+	is("search", "LD", "sh600519")
+	if !tt.Focused("Add service…") {
+		t.Error("the search has no keyboard")
+	}
+	away()
+	press(t, tt, "core")
+	is("a view that has it", "D", "sh600519")
+	press(t, tt, "edge")
+	is("a view without it", "D", "hk00700")
+	press(t, tt, "mesh")
+	is("an empty view", "L", "")
+	press(t, tt, "All services")
+	away()
+	tt.Resize(narrowW, 700)
+	is("narrowed", "D", "sh600519")
+	if _, ok := tt.Find("Back"); !ok {
+		t.Error("no way back")
+	}
+	tt.Resize(wideW, 700)
+	is("widened again", "D", "sh600519")
+}
+
+func TestANarrowWindow(t *testing.T) {
+	_, tt, is := window(t, narrowW)
+	is("at first", "L", "")
+	tt.Key(0, ui.KeyEscape)
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.HoldModifiers(0)
+	is("Esc and search on the list", "L", "")
+	if !tt.Focused("Add service…") {
+		t.Error("the search has no keyboard")
+	}
+	press(t, tt, "edge")
+	is("another view", "L", "")
+	tt.Resize(wideW, 700)
+	is("widened on the list", "L", "")
+	tt.Resize(narrowW, 700)
+	press(t, tt, "All services")
+	n := 0
+	open := func() {
+		t.Helper()
+		n++
+		press(t, tt, "core/gzmt")
+		is("a row "+string(rune('0'+n)), "D", "sh600519")
+	}
+	open()
+	if _, ok := tt.Find("Hide list"); ok {
+		t.Error("a button to hide the list in a narrow window")
+	}
+	press(t, tt, "Back")
+	is("back", "L", "")
+	open()
+	tt.Key(0, ui.KeyEscape)
+	is("Esc", "L", "")
+	open()
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.HoldModifiers(0)
+	is("search", "L", "")
+	if !tt.Focused("Add service…") {
+		t.Error("the search has no keyboard")
+	}
+	open()
+	press(t, tt, "All services")
+	is("the view it is in", "L", "")
+	open()
+	tt.Resize(wideW, 700)
+	is("widened on the detail", "LD", "sh600519")
+}
+
+// A row opens as it is let go of, so that dragging it, or asking its menu,
+// opens nothing.
+func TestWhatDoesNotOpenARow(t *testing.T) {
+	a, tt, is := window(t, wideW)
+	from, _ := tt.Find("edge/txkg")
+	to, _ := tt.Find("core/gzmt")
+	at := ui.Point{X: from.X + 4, Y: from.Y + from.H/2}
+	tt.Drag(at, ui.Point{X: at.X, Y: to.Y})
+	is("dragged", "L", "")
+	if a.data.Stocks[0] != "hk00700" {
+		t.Errorf("not reordered: %q", a.data.Stocks)
+	}
+	if err := tt.RightClick("edge/txkg"); err != nil {
+		t.Fatal(err)
+	}
+	tt.CloseMenu()
+	tt.Advance(time.Second)
+	if a.edit.opened.Peek() != "" {
+		t.Error("its menu opens it")
+	}
+	// The other half of a double click is not a second one.
+	real := time.Now()
+	a.now = func() time.Time { return real }
+	r, _ := tt.Find("core/gzmt")
+	p := ui.Point{X: r.X + 4, Y: r.Y + r.H/2}
+	tt.ClickCount(p, 1)
+	tt.ClickCount(p, 2)
+	is("double clicked", "LD", "sh600519")
+}
+
+func TestARefreshKeepsTheClickOnARow(t *testing.T) {
+	a, tt, is := window(t, wideW)
+	clickAcross(t, a, tt, "edge/txkg")
+	is("opened through a refresh", "LD", "hk00700")
+}
+
+// Removing what the detail shows closes it; with the list put away the next
+// takes its place, until there is none.
+func TestRemovingTheOneOpen(t *testing.T) {
+	a, _, is := window(t, wideW)
+	remove := func(code string) {
+		a.change(func(d *store.Data) error { return removeFrom(d, "all", code) })
+	}
+	a.openCode("sh000001")
+	remove("sh000001")
+	is("beside the list", "L", "")
+	a.openCode("hk00700")
+	a.edit.noList.Set(true)
+	remove("hk00700")
+	is("the list away", "D", "usr_aapl")
+	for _, code := range a.data.Codes() {
+		remove(code)
+	}
+	is("the last", "L", "")
+}
+
+func TestClosingTheWindowClosesTheDetail(t *testing.T) {
+	var a *app
+	mygo.RunOnMain(func() {
+		a = newTestApp(t)
+		a.open()
+		a.openCode("hk00700")
+		a.edit.noList.Set(true)
+		// Already open, it only comes forward; a switch of looks keeps it.
+		a.open()
+		a.toggleLook()
+		if a.edit.opened.Peek() != "hk00700" {
+			t.Error("closed by coming forward")
+		}
+		a.window.Close()
+	})
+	mygo.RunOnMain(func() {
+		if a.window != nil || a.edit.opened.Peek() != "" || a.edit.noList.Peek() {
+			t.Errorf("closed: %q, list away %v", a.edit.opened.Peek(), a.edit.noList.Peek())
+		}
+	})
+}

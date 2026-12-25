@@ -202,7 +202,7 @@ func TestChartsInBothLooks(t *testing.T) {
 		draw()
 		quiet := draw()
 		noneRevealing(t, "veiled chart", tt.Texts())
-		for _, word := range []string{"开", "高", "低", "收", "周", "120 ", "Start", "Baseline"} {
+		for _, word := range []string{"开", "高", "低", "收", "周", "120 "} {
 			if strings.Contains(quiet, word) {
 				t.Errorf("period %d veiled says %q: %q", period, word, quiet)
 			}
@@ -218,8 +218,8 @@ func TestChartsInBothLooks(t *testing.T) {
 				t.Errorf("period %d plain lacks %q: %q", period, word, plain)
 			}
 		}
-		if strings.Contains(plain, "今开") {
-			t.Error("the day's prices stay beside the chart")
+		if !strings.Contains(plain, "今开") {
+			t.Error("the day's figures are gone beside the chart")
 		}
 	}
 }
@@ -320,11 +320,10 @@ func TestTheKeysStayPutBesideAChart(t *testing.T) {
 		t.Errorf("the arrows stopped at %d", got)
 	}
 	codes := a.data.Codes()
-	if err := tt.Click("core/gzmt"); err != nil {
+	if err := tt.Click("core/cache"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	step(ui.KeyDown)
 	step(ui.KeyDown)
 	if got := a.edit.selected.Peek(); got != codes[2] {
 		t.Errorf("the list stopped at %q, want %q", got, codes[2])
@@ -419,6 +418,7 @@ func TestRemovingTheOneOnShowEndsItsRequests(t *testing.T) {
 				a.saved.Set(a.data.Clone())
 			}
 			a.edit.filter.Set(filter)
+			a.openCode(code)
 			tt := ui.NewTester(a.mainView, 980, 700)
 			if err := tt.Click("Daily"); err != nil {
 				t.Fatal(err, tt.Texts())
@@ -445,43 +445,5 @@ func TestRemovingTheOneOnShowEndsItsRequests(t *testing.T) {
 				t.Error("a record of what is not listed")
 			}
 		})
-	}
-}
-
-// Narrowed there is no chart to ask for; widened it is asked for at once.
-func TestAWindowWidenedAsksAtOnce(t *testing.T) {
-	a, on, _ := running(t, func() *app {
-		a := newTestApp(t)
-		for _, code := range a.data.Stocks {
-			a.abbrTried[code] = true
-		}
-		a.quotes = quote.New(&http.Client{Transport: &source{}}, false, nil)
-		return a
-	})
-	on(func() {
-		a.open()
-		a.timer.Stop() // the next quotes would ask as well
-	})
-	on(func() { a.edit.period.Set(daily) })
-	time.Sleep(klinePause / 3) // drawn, and not yet asked for
-	on(func() {
-		if a.kline.code != "sh600519" || a.kline.period != daily {
-			t.Fatalf("the detail wants %q %d", a.kline.code, a.kline.period)
-		}
-		a.window.SetBounds(mygo.Rectangle{Width: 700, Height: 600})
-	})
-	time.Sleep(klinePause + 200*time.Millisecond)
-	had := func() (n int) {
-		on(func() { n = len((*a.kline.sets)["sh600519"].Days) })
-		return n
-	}
-	if had() != 0 {
-		t.Fatal("asked with no room for a chart")
-	}
-	on(func() { a.window.SetBounds(mygo.Rectangle{Width: 980, Height: 600}) })
-	for end := time.Now().Add(15 * seriesGap); had() == 0; time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("not asked for on widening")
-		}
 	}
 }

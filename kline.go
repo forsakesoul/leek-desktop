@@ -41,9 +41,9 @@ type klines struct {
 	busy   bool // one request at a time
 }
 
-// chartShown reports whether there is a window with room for the detail.
+// chartShown reports whether there is a window with a detail open.
 func (a *app) chartShown() bool {
-	return a.window != nil && !a.hidden && a.window.Bounds().Width >= wideEnough
+	return a.window != nil && !a.hidden && a.edit.opened.Peek() != ""
 }
 
 // wantCandles is told what the detail draws.

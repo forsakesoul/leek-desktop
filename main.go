@@ -157,7 +157,6 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 	if data.ReadCache(ratesFile, &rates) {
 		a.rates.Set(rates)
 	}
-	a.edit.selected.Set(data.MenuBar) // what the detail opens on
 	return a
 }
 
@@ -355,7 +354,7 @@ func (a *app) restore() {
 	a.unsaved = false
 	a.problem.Set(nil)
 	a.saved.Set(a.data.Clone())
-	a.edit.selected.Set(a.data.MenuBar)
+	a.closeDetail()
 	a.applyMode()
 	a.applyLook()
 	a.applyProtection()
@@ -462,11 +461,9 @@ func (a *app) open() {
 			ContentProtection: !a.data.Unprotected,
 			Content:           ui.View(a.mainView),
 		})
-		// Widened to where the detail shows, a chart may be due.
-		a.window.OnResize(a.fetchCandles)
 		a.window.OnClosed(func() {
 			a.window = nil
-			a.kline.code, a.kline.period = "", live
+			a.closeDetail()
 		})
 		a.edit.period.Set(live)
 	} else {
@@ -485,7 +482,7 @@ func (a *app) reveal(code string) {
 	if !slices.Contains(shown(a.data.Data, filterOf(a.data.Data, a.edit.filter.Peek())), code) {
 		a.edit.filter.Set("all")
 	}
-	a.edit.selected.Set(code)
+	a.openCode(code)
 	a.wake()
 }
 

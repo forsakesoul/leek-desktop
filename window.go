@@ -30,12 +30,20 @@ const (
 	sideWidth   = 168
 	detailWidth = 268
 	wideEnough  = 880 // for the detail beside the list
+	gainRoom    = 520 // the least a list with a gain column is read in
+	// A second click on a row within this is the other half of a double one.
+	doubleClick = 400 * time.Millisecond
 )
 
 // editor is the state of the main window.
 type editor struct {
 	filter   *ui.Signal[string] // "all", one of look.Markets, or "g0", "g1"…
-	selected *ui.Signal[string]
+	selected *ui.Signal[string] // the row the list marks
+	opened   *ui.Signal[string] // the code of the detail, "" with none
+	noList   *ui.Signal[bool]   // the list is put away beside the detail
+	tapped   string             // the row last clicked, and when
+	tappedAt time.Time
+	toSearch bool            // the search field takes the keyboard as it is made
 	hover    *ui.Signal[int] // the point of the chart under the pointer
 	period   *ui.Signal[int] // live, daily or weekly
 	note     *ui.Signal[say] // why the last action did nothing
@@ -92,7 +100,7 @@ type editor struct {
 
 func newEditor() editor {
 	return editor{
-		filter: ui.NewSignal("all"), selected: ui.NewSignal(""), hover: ui.NewSignal(-1), period: ui.NewSignal(live),
+		filter: ui.NewSignal("all"), selected: ui.NewSignal(""), opened: ui.NewSignal(""), noList: ui.NewSignal(false), hover: ui.NewSignal(-1), period: ui.NewSignal(live),
 		note: ui.NewSignalFunc(say(nil), nil), query: ui.NewSignal(""),
 		matches: ui.NewSignalFunc([]quote.Match(nil), nil), fund: ui.NewSignal(quote.Match{}),
 		importing: ui.NewSignal(false), plan: ui.NewSignalFunc((*vscode.Plan)(nil), nil),
@@ -167,9 +175,11 @@ func (a *app) change(edit func(*store.Data) error) bool {
 		a.edit.note.Set(saying(err))
 		return false
 	}
+	at := slices.Index(a.listed(), a.edit.opened.Peek())
 	if !a.save(edit) {
 		return false
 	}
+	a.settle(at)
 	a.tick()
 	a.backfill()
 	return true
@@ -906,7 +916,7 @@ func (a *app) applyImport() {
 	e.filter.Set("all")
 	clear(a.abbrTried)
 	a.change(func(d *store.Data) error { plan.Apply(d, e.takeHeld.Peek()); return nil })
-	e.selected.Set(a.data.MenuBar)
+	a.closeDetail()
 }
 
 func (a *app) importDialog(l look.Look) {
@@ -1022,12 +1032,8 @@ func textButton(key, label string, pick func()) {
 
 func (a *app) sidebar(c *ui.Context, l look.Look, data store.Data, filter string) {
 	w := l.Words()
-	e := &a.edit
 	pick := func(f string) func() {
-		return func() {
-			e.filter.Set(f)
-			e.hover.Set(-1)
-		}
+		return func() { a.pickFilter(f, c.Size().Peek().Width >= wideEnough) }
 	}
 	heading := func(text string) {
 		ui.Text(text).Style(muted, s.FontWeight(s.Medium), s.Padding(12, 8, 4))
@@ -1046,7 +1052,7 @@ func (a *app) sidebar(c *ui.Context, l look.Look, data store.Data, filter string
 				nav(key, l.Group(g, fg.Name), len(fg.Codes), filter == key, pick(key)).ContextMenu(func(m *ui.Menu) {
 					m.Item(w.Rename).OnClick(func() { a.renameGroup(g, fg.Name) })
 					m.Item(w.DeleteGroup).Disabled(len(fg.Codes) > 0).OnClick(func() {
-						e.filter.Set("all")
+						a.pickFilter("all", c.Size().Peek().Width >= wideEnough)
 						a.change(func(d *store.Data) error { return d.RemoveGroup(g) })
 					})
 				})
@@ -1084,26 +1090,19 @@ type item struct {
 	Marked bool // not all of them are, so say which
 }
 
-func (a *app) items(l look.Look, filter string, narrow bool) func() []item {
-	return func() []item {
-		data, prices, series := a.saved.Get(), a.prices.Get(), a.series.Get()
-		sum := a.summary()
-		picked := data.PanelCodes()
-		some := len(picked) < len(data.Codes())
-		var out []item
-		for _, c := range shown(data, filter) {
-			in := slices.Contains(picked, c)
-			it := item{Code: c, Row: l.Row(quoteOf(prices, c), data.Aliases[c]), Pinned: c == data.MenuBar, Owned: !l.Veiled && len(data.Holdings) > 0, Narrow: narrow, Shown: in, Marked: in && some}
-			if p := series[c].Prices; len(p) > 0 {
-				it.Points, it.Last = len(p), p[len(p)-1]
-			}
-			if held, ok := sum.Items[c]; ok {
-				it.Gain, it.Tone = l.Today(held)
-			}
-			out = append(out, it)
-		}
-		return out
+// itemOf is what the row of code shows.
+func (a *app) itemOf(l look.Look, code string, shape listShape) item {
+	data := a.saved.Get()
+	picked := data.PanelCodes()
+	in := slices.Contains(picked, code)
+	it := item{Code: code, Row: l.Row(quoteOf(a.prices.Get(), code), data.Aliases[code]), Pinned: code == data.MenuBar, Owned: !shape.noGain && !l.Veiled && len(data.Holdings) > 0, Narrow: shape.tight, Shown: in, Marked: in && len(picked) < len(data.Codes())}
+	if p := a.series.Get()[code].Prices; len(p) > 0 {
+		it.Points, it.Last = len(p), p[len(p)-1]
 	}
+	if held, ok := a.summary().Items[code]; ok {
+		it.Gain, it.Tone = l.Today(held)
+	}
+	return it
 }
 
 // columns lays out a row of the list. gain is nil without holdings.
@@ -1121,7 +1120,7 @@ func (a *app) columns(name, trend, price, change, gain func()) {
 	})
 }
 
-func (a *app) list(l look.Look, filter string, narrow bool) {
+func (a *app) list(l look.Look, filter string, shape func() listShape) {
 	w := l.Words()
 	head := func(text string) func() {
 		return func() { ui.Text(text).Style(muted) }
@@ -1129,7 +1128,8 @@ func (a *app) list(l look.Look, filter string, narrow bool) {
 	ui.Column().Style(s.Padding(5, 0)).Children(func() {
 		ui.Dynamic(func() {
 			var gain func()
-			if !narrow && !l.Veiled && len(a.saved.Get().Holdings) > 0 {
+			narrow := shape().tight
+			if !shape().noGain && !l.Veiled && len(a.saved.Get().Holdings) > 0 {
 				gain = head(w.Today)
 			}
 			trend := head(w.Trend)
@@ -1145,45 +1145,55 @@ func (a *app) list(l look.Look, filter string, narrow bool) {
 			ui.Text(w.Empty).Style(muted, s.Padding(18))
 		}
 	})
-	ui.List(a.items(l, filter, narrow), func(it item) string { return it.Code }, func(it item, r ui.ListRow) {
+	// The rows are of codes alone, and only what is in them follows the
+	// quotes: a row made anew between press and release loses the click.
+	codes := func() []string { return shown(a.saved.Get(), filter) }
+	ui.List(codes, func(code string) string { return code }, func(code string, r ui.ListRow) {
 		r.Element().ContextMenu(func(m *ui.Menu) {
-			i := slices.Index(shown(a.data.Data, filter), it.Code)
-			m.Item(w.Pin).Disabled(it.Pinned).OnClick(func() { a.pin(it.Code) })
-			m.Item(w.ShowInPanel).Checked(it.Shown).OnClick(func() { a.pick(it.Code) })
+			i := slices.Index(shown(a.data.Data, filter), code)
+			m.Item(w.Pin).Disabled(code == a.data.MenuBar).OnClick(func() { a.pin(code) })
+			m.Item(w.ShowInPanel).Checked(slices.Contains(a.data.PanelCodes(), code)).OnClick(func() { a.pick(code) })
 			m.Separator()
 			m.Item(w.MoveUp).Disabled(i <= 0).OnClick(func() { a.move(filter, []int{i}, i-1) })
 			m.Item(w.MoveDown).Disabled(i < 0 || i+1 >= len(shown(a.data.Data, filter))).OnClick(func() { a.move(filter, []int{i}, i+2) })
-			m.Item(w.Rename).OnClick(func() { a.rename(it.Code) })
+			m.Item(w.Rename).OnClick(func() { a.rename(code) })
 			m.Separator()
-			m.Item(w.Remove).OnClick(func() { a.remove(filter, it.Code) })
+			m.Item(w.Remove).OnClick(func() { a.remove(filter, code) })
 		})
-		var gain func()
-		if it.Owned && !it.Narrow {
-			gain = func() { ui.Text(it.Gain).Style(digits, s.NoWrap(true), s.TextColor(toned(it.Tone))) }
-		}
-		var trend func()
-		if !it.Narrow {
-			trend = func() { spark(a.series.Peek()[it.Code], it.Row.Line, 84) }
-		}
-		ui.Column().Style(s.Padding(7, 0)).Children(func() {
-			a.columns(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
-					ui.Text(it.Row.Name).Style(oneRow, s.FontWeight(s.Medium))
-					if it.Marked {
-						windowMark(w.InPanel)
-					}
-				})
-				ui.Text(it.Row.Sub).Style(oneRow, muted)
-			}, trend, func() {
-				ui.Text(it.Row.Price).Style(digits, s.NoWrap(true))
-			}, func() {
-				ui.Text(it.Row.Change).Style(digits, s.NoWrap(true), s.TextColor(toned(it.Row.Tone)))
-			}, gain)
+		r.Element().OnClick(func() { a.tap(code) })
+		made := ui.NewMemo(func() item { return a.itemOf(l, code, shape()) })
+		ui.DynamicOn(made.Get, func(it item) {
+			var gain func()
+			if it.Owned && !it.Narrow {
+				gain = func() { ui.Text(it.Gain).Style(digits, s.NoWrap(true), s.TextColor(toned(it.Tone))) }
+			}
+			var trend func()
+			if !it.Narrow {
+				trend = func() { spark(a.series.Peek()[code], it.Row.Line, 84) }
+			}
+			ui.Column().Style(s.Padding(7, 0)).Children(func() {
+				a.columns(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
+						ui.Text(it.Row.Name).Style(oneRow, s.FontWeight(s.Medium))
+						if it.Marked {
+							windowMark(w.InPanel)
+						}
+					})
+					ui.Text(it.Row.Sub).Style(oneRow, muted)
+				}, trend, func() {
+					ui.Text(it.Row.Price).Style(digits, s.NoWrap(true))
+				}, func() {
+					ui.Text(it.Row.Change).Style(digits, s.NoWrap(true), s.TextColor(toned(it.Row.Tone)))
+				}, gain)
+			})
 		})
-	}).SelectionColor(colorSel).Select(a.edit.selected).RowLabel(func(it item) string {
-		return it.Row.Name + " " + it.Row.Price + " " + it.Row.Change
-	}).Reorder(func(rows []int, to int) { a.move(filter, rows, to) }).
-		Label(w.List).Style(s.Grow(1), s.MinHeight(0))
+	}).SelectionColor(colorSel).Select(a.edit.selected).RowLabel(func(code string) string {
+		r := l.Row(quoteOf(a.prices.Peek(), code), a.saved.Peek().Aliases[code])
+		return r.Name + " " + r.Price + " " + r.Change
+	}).OnActivate(a.tap).Reorder(func(rows []int, to int) {
+		a.move(filter, rows, to)
+		a.edit.selected.Set(a.edit.opened.Peek()) // the drag marked its row
+	}).Label(w.List).Style(s.Grow(1), s.MinHeight(0))
 }
 
 // filterOf is filter, or "all" once what it names is gone.
@@ -1194,28 +1204,106 @@ func filterOf(data store.Data, filter string) string {
 	return filter
 }
 
-// detailCode is what the detail is of: the row selected if the filter shows
-// it, or else the first; "" for an empty list.
-func (a *app) detailCode(data store.Data, filter, selected string) string {
-	codes := shown(data, filter)
-	switch {
-	case slices.Contains(codes, selected):
-		return selected
-	case len(codes) == 0:
-		return ""
-	}
-	return codes[0]
+// listed is the codes under the filter chosen.
+func (a *app) listed() []string {
+	return shown(a.data.Data, filterOf(a.data.Data, a.edit.filter.Peek()))
 }
 
-func (a *app) detail(l look.Look, filter string, width float32) {
+// detailCode is what the detail is of: the code opened if the filter lists
+// it, else "".
+func detailCode(data store.Data, filter, opened string) string {
+	if slices.Contains(shown(data, filter), opened) {
+		return opened
+	}
+	return ""
+}
+
+// openCode shows the detail of code.
+func (a *app) openCode(code string) {
+	a.edit.hover.Set(-1)
+	a.edit.opened.Set(code)
+	a.edit.selected.Set(code)
+}
+
+// closeDetail leaves the list alone on show.
+func (a *app) closeDetail() {
+	a.edit.opened.Set("")
+	a.edit.selected.Set("")
+	a.edit.noList.Set(false)
+	a.wantCandles("", live)
+}
+
+// tap is a click on a row, or Enter: it opens the detail, or closes the one
+// of that row. It is heard as the button is let go of, not as the list marks
+// the row, so that dragging one to reorder opens nothing.
+func (a *app) tap(code string) {
+	e := &a.edit
+	now := a.now()
+	twice := code == e.tapped && now.Sub(e.tappedAt) < doubleClick
+	e.tapped, e.tappedAt = code, now
+	switch {
+	case twice:
+	case code == e.opened.Peek():
+		a.closeDetail()
+	default:
+		a.openCode(code)
+	}
+}
+
+// settle keeps the detail on something listed once the lists have changed. at
+// is where its code was.
+func (a *app) settle(at int) {
+	code := a.edit.opened.Peek()
+	if code == "" {
+		return
+	}
+	codes := a.listed()
+	switch {
+	case slices.Contains(codes, code):
+	case a.edit.noList.Peek() && len(codes) > 0:
+		a.openCode(codes[max(0, min(at, len(codes)-1))])
+	default:
+		a.closeDetail()
+	}
+}
+
+// pickFilter lists what f names. A detail beside a list stays if the list has
+// it; with the list put away the first takes its place; in a narrow window
+// the list comes back.
+func (a *app) pickFilter(f string, wide bool) {
+	e := &a.edit
+	e.filter.Set(f)
+	e.hover.Set(-1)
+	switch codes := a.listed(); {
+	case e.opened.Peek() == "":
+	case !wide:
+		a.closeDetail()
+	case slices.Contains(codes, e.opened.Peek()):
+	case e.noList.Peek() && len(codes) > 0:
+		a.openCode(codes[0])
+	default:
+		a.closeDetail()
+	}
+}
+
+// around opens the code before or after the one opened, going around.
+func (a *app) around(by int) {
+	codes := a.listed()
+	if i := slices.Index(codes, a.edit.opened.Peek()); i >= 0 {
+		a.openCode(codes[(i+by+len(codes))%len(codes)])
+	}
+}
+
+// A detail with the window to itself beside the sidebar puts the figures and
+// the holding side by side; one beside the list has a button to close it.
+func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 	w := l.Words()
 	// A click is lost, and the focus with it, on a button made anew between
 	// press and release: only what shows the quote is made again with it.
 	ui.Dynamic(func() {
 		data := a.saved.Get()
-		code := a.detailCode(data, filter, a.edit.selected.Get())
+		code := detailCode(data, filter, a.edit.opened.Get())
 		if code == "" {
-			a.wantCandles("", live)
 			return
 		}
 		period := live
@@ -1229,12 +1317,22 @@ func (a *app) detail(l look.Look, filter string, width float32) {
 				fn(q, l.Row(q, data.Aliases[code]))
 			})
 		}
-		quoted(func(_ quote.Quote, r look.Row) {
-			ui.Text(r.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), oneRow)
-			if !l.Veiled {
-				ui.Text(code).Style(muted)
+		ui.Row().Style(s.Gap(8), s.Shrink(0)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				quoted(func(_ quote.Quote, r look.Row) {
+					ui.Text(r.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), oneRow)
+					line := r.Status
+					if !l.Veiled {
+						line = code + " · " + line
+					}
+					ui.Text(line).Style(muted, digits)
+				})
+			})
+			if !alone {
+				iconButton("close", w.Close, "×", a.closeDetail)
 			}
-			ui.Text(r.Status).Style(muted, digits)
+		})
+		quoted(func(_ quote.Quote, r look.Row) {
 			ui.Text(r.Price).Style(s.FontSize(26), s.FontWeight(s.Semibold), s.Margin(8, 0, 0), digits)
 			ui.Text(r.Delta).Style(digits, s.TextColor(toned(r.Tone)))
 		})
@@ -1256,7 +1354,7 @@ func (a *app) detail(l look.Look, filter string, width float32) {
 				}
 			})
 		})
-		if period == live { // a candle chart reads these out itself
+		figures := func() {
 			divider()
 			ui.Column().Style(s.Padding(10, 0), s.Gap(6)).Children(func() {
 				quoted(func(q quote.Quote, _ look.Row) {
@@ -1277,7 +1375,15 @@ func (a *app) detail(l look.Look, filter string, width float32) {
 				})
 			})
 		}
-		a.holdingOf(l, code)
+		if _, held := data.Holdings[code]; alone && held && !l.Veiled && width >= 480 {
+			ui.Row().Style(s.Gap(32), s.Align(s.Start)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Width(0)).Children(figures)
+				ui.Column().Style(s.Grow(1), s.Width(0)).Children(func() { a.holdingOf(l, code) })
+			})
+		} else {
+			figures()
+			a.holdingOf(l, code)
+		}
 		a.rulesOf(l, code)
 		if a.guided(l) {
 			ui.Text(l.VeiledName(code, data.Aliases[code])).Style(muted, s.Padding(6, 0, 0))
@@ -1389,48 +1495,67 @@ func (a *app) dialogs(l look.Look) {
 	a.settingsDialog(l)
 }
 
+// listShape is what of the list the room allows.
+type listShape struct{ tight, noGain bool }
+
+// panes is what of the window shows beside the sidebar.
+type panes struct {
+	list, detail, wide bool
+}
+
 func (a *app) mainView() {
 	c := ui.Current()
 	a.useTheme(c)
 	e := &a.edit
-	// Only a change of this width lays the window out again, not every stock
-	// or chart chosen: the keyboard would lose its place to that.
 	size := c.Size()
+	// Only a change of these lays anything out again, not every stock or chart
+	// chosen: the keyboard would lose its place to that.
+	show := ui.NewMemo(func() panes {
+		data, wide := a.saved.Get(), size.Get().Width >= wideEnough
+		detail := detailCode(data, filterOf(data, e.filter.Get()), e.opened.Get()) != ""
+		return panes{list: !detail || wide && !e.noList.Get(), detail: detail, wide: wide}
+	})
 	side := ui.NewMemo(func() float32 {
-		data, width := a.saved.Get(), size.Get().Width
-		if width >= wideEnough && e.period.Get() != live && quote.HasCandles(a.detailCode(data, filterOf(data, e.filter.Get()), e.selected.Get())) {
+		data, width, p := a.saved.Get(), size.Get().Width, show.Get()
+		switch {
+		case !p.list:
+			return width - sideWidth
+		case e.period.Get() != live && quote.HasCandles(detailCode(data, filterOf(data, e.filter.Get()), e.opened.Get())):
 			return chartWidth(width)
 		}
 		return detailWidth
 	})
+	shape := ui.NewMemo(func() listShape {
+		width, p := size.Get().Width-sideWidth, show.Get()
+		charted := p.detail && side.Get() > detailWidth
+		if p.detail {
+			width -= side.Get()
+		}
+		return listShape{tight: charted, noGain: charted || width < gainRoom}
+	})
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Dynamic(func() {
 			l, data := a.viewLook(c), a.saved.Get()
-			w := l.Words()
 			filter := filterOf(data, e.filter.Get())
-			wide := c.Size().Get().Width >= wideEnough
-			side := side.Get()
-			narrow := side != detailWidth
 			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 				a.sidebar(c, l, data, filter)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-					ui.Row().Style(s.Padding(14, 18, 10), s.Justify(s.End)).DragWindow().Children(func() {
-						search := ui.SearchField(e.query).Placeholder(w.Search).OnChange(a.searchChanged)
-						search.Label(w.Search).Key("search").Style(s.Width(s.Fill), s.MaxWidth(260))
-						ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
-					})
+					// Above both panes: whichever is put away, these are seen.
 					a.hint(l)
-					a.totals(l)
 					a.problemBanner(l)
-					a.searchResults(l, filter)
-					a.list(l, filter, narrow)
-				})
-				if wide {
-					ui.Box().Style(s.Width(1), s.Background(colorLine), s.Shrink(0))
-					ui.ScrollView().Label(w.Detail).Style(s.Width(side), s.Shrink(0), s.Padding(18)).Children(func() {
-						a.detail(l, filter, side)
+					ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
+						ui.DynamicOn(func() bool { return show.Get().list }, func(on bool) {
+							if on {
+								a.listPane(c, l, filter, show.Get, shape.Get)
+							}
+						})
+						ui.DynamicOn(show.Get, func(p panes) {
+							if p.detail {
+								a.detailPane(c, l, filter, p, side.Get)
+							}
+						})
 					})
-				}
+				})
 			})
 		})
 		// Apart from the window's body, which every write remakes: a dialog
@@ -1445,6 +1570,114 @@ func (a *app) mainView() {
 			a.window.Close()
 		}
 	})
+}
+
+// listPane is the list, and what is asked and said above it.
+func (a *app) listPane(c *ui.Context, l look.Look, filter string, show func() panes, shape func() listShape) {
+	w := l.Words()
+	e := &a.edit
+	ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+		ui.Row().Style(across, s.Padding(14, 18, 10)).DragWindow().Children(func() {
+			ui.Dynamic(func() {
+				if p := show(); p.detail && p.wide {
+					a.listButton(l)
+				}
+			})
+			ui.Spacer()
+			search := ui.SearchField(e.query).Placeholder(w.Search).OnChange(a.searchChanged)
+			search.Label(w.Search).Key("search").Style(s.Grow(1), s.MaxWidth(260))
+			if e.toSearch {
+				e.toSearch = false
+				search.Focus()
+			}
+			ui.Shortcut(ui.Cmd, ui.KeyF, func() { search.Focus() })
+		})
+		a.totals(l)
+		a.searchResults(l, filter)
+		a.list(l, filter, shape)
+	})
+}
+
+// listButton puts the list away, or brings it back. It stays in one place.
+func (a *app) listButton(l look.Look) {
+	e := &a.edit
+	w := l.Words()
+	label := w.HideList
+	if e.noList.Peek() {
+		label = w.ShowList
+	}
+	b := ui.ButtonBase().Key("list").Label(label).Tooltip(label).Style(s.Width(24), s.Height(22), s.Radius(5), s.Shrink(0), s.Hover(s.Background(colorSel)))
+	b.Draw(func(p *ui.Painter, r ui.Rect) {
+		color := p.Theme().TextMuted
+		box := ui.Rect{X: r.X + 5, Y: r.Y + 5, W: 14, H: 12}
+		p.Border(box, color, 1.2, 2)
+		p.Line(box.X+4.5, box.Y, box.X+4.5, box.Y+box.H, 1.2, color)
+		p.Line(box.X+9.5, box.Y, box.X+9.5, box.Y+box.H, 1.2, color)
+	})
+	b.OnClick(func() { e.noList.Set(!e.noList.Peek()) })
+}
+
+// detailPane is the detail and the way out of it.
+func (a *app) detailPane(c *ui.Context, l look.Look, filter string, p panes, side func() float32) {
+	w := l.Words()
+	e := &a.edit
+	// Esc closes what is on top first: a dialog, a menu, the search typed.
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if p.list && e.query.Peek() != "" {
+			a.clearSearch()
+		} else {
+			a.closeDetail()
+		}
+	})
+	if !p.list {
+		ui.Shortcut(ui.Cmd, ui.KeyF, func() {
+			e.toSearch = true
+			if p.wide {
+				e.noList.Set(false)
+			} else {
+				a.closeDetail()
+			}
+		})
+	} else {
+		ui.Box().Style(s.Width(1), s.Background(colorLine), s.Shrink(0))
+	}
+	column := ui.Column().Style(s.Shrink(0), s.MinHeight(0))
+	if p.list {
+		column.Style(s.Dynamic(func() s.Attr { return s.Width(side()) }))
+	} else {
+		column.Style(s.Grow(1), s.MinWidth(0))
+	}
+	column.Children(func() {
+		if !p.list {
+			ui.Row().Style(across, s.Gap(6), s.Padding(14, 18, 0)).DragWindow().Children(func() {
+				if p.wide {
+					a.listButton(l)
+				} else {
+					iconButton("back", w.Back, "‹ "+w.Back, a.closeDetail)
+				}
+				ui.Spacer()
+				iconButton("previous", w.PrevCode, "‹", func() { a.around(-1) })
+				ui.Dynamic(func() {
+					codes := shown(a.saved.Get(), filter)
+					ui.Text(strconv.Itoa(slices.Index(codes, e.opened.Get())+1)+" / "+strconv.Itoa(len(codes))).Style(muted, digits)
+				})
+				iconButton("next", w.NextCode, "›", func() { a.around(1) })
+				if p.wide {
+					iconButton("close", w.Close, "×", a.closeDetail)
+				}
+			})
+		}
+		ui.ScrollView().Label(w.Detail).Style(s.Grow(1), s.MinHeight(0), s.Padding(18)).Children(func() {
+			ui.Dynamic(func() { a.detail(l, filter, side(), !p.list) })
+		})
+	})
+}
+
+// iconButton is a button of one sign, or a word, read out as label.
+func iconButton(key, label, text string, pick func()) {
+	b := ui.ButtonBase().Key(key).Label(label).Tooltip(label).Style(s.Height(22), s.MinWidth(22), s.Padding(0, 5), s.Radius(5), s.Shrink(0), s.Justify(s.Center), s.Hover(s.Background(colorSel)))
+	b.Children(func() { ui.Text(text).Style(s.TextColor(s.Palette.TextMuted)) })
+	b.OnClick(pick)
 }
 
 // windowMark is the little window beside what the panels show.

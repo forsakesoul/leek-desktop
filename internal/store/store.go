@@ -60,6 +60,8 @@ type Data struct {
 	Theme       string `json:"theme,omitempty"`
 	Mode        string `json:"mode,omitempty"` // "light", "dark" or the system's
 	Pinned      bool   `json:"pinned,omitempty"`
+	// NoUpdateCheck turns off the daily look for a new version.
+	NoUpdateCheck bool `json:"noUpdateCheck,omitempty"`
 	// Fade is how much of the floating panel shows through, in percent. A
 	// pointer: 0 is solid, and none is the default.
 	Fade *int `json:"fade,omitempty"`

@@ -3,5 +3,7 @@
   "identifier": "dev.pulse.desktop",
   "version": "0.0.2",
   "out": "build",
-  "resources": ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+  "resources": ["LICENSE", "THIRD_PARTY_NOTICES.md"],
+  "macos": {"signCommand": "scripts/sign-macos.sh %1"},
+  "updates": {"publicKey": "5v4fAjyfqfomc3wDJmamlT4uWavlNtRcaJj9Tx1k5YM=", "github": "forsakesoul/leek-desktop", "deltas": 0}
 }

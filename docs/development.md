@@ -11,25 +11,13 @@ go vet ./... && go test -race ./...
 
 ## 打包
 
-分架构出包，每个只含一份程序；只做 ad-hoc 签名。版本号在 `mygo.json`，包名不带版本号。`LICENSE` 和 `THIRD_PARTY_NOTICES.md` 由 `mygo.json` 的 `resources` 放进 `Pulse.app/Contents/Resources`；依赖有变化时同步后者。
+对外发布按 [发布](release.md) 走 `scripts/release.sh`，它出三个平台的下载 zip 和更新文件。版本号在 `mygo.json`，包名不带版本号。`LICENSE` 和 `THIRD_PARTY_NOTICES.md` 由 `mygo.json` 的 `resources` 放进包里；依赖有变化时同步后者。
+
+只想在本机出一个试用包（ad-hoc 签名，Windows 不签名）：
 
 ```sh
-for pair in arm64:apple-silicon amd64:intel; do
-  arch=${pair%:*}
-  go tool mygo build -platform darwin/$arch -sign - -skip-notarize -skip-dmg -o build/$arch
-  ditto -c -k --norsrc --noextattr --keepParent "$(find build/$arch -name Pulse.app)" build/Pulse-macos-${pair#*:}.zip
-done
-```
-
-## 打包 Windows
-
-只出 64 位 x86 一个包，不签名，不做安装程序。可以在 Mac 上交叉编译。
-
-```sh
+go tool mygo build -platform darwin/arm64 -skip-dmg -o build/arm64
 go tool mygo build -platform windows/amd64 -skip-installer -o build/windows
-rm -rf build/Pulse build/Pulse-windows-x64.zip
-cp -R build/windows/windows-amd64 build/Pulse
-(cd build && zip -qrX Pulse-windows-x64.zip Pulse)
 ```
 
 ## 自动检查

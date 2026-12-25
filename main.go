@@ -68,7 +68,9 @@ type app struct {
 	problem *ui.Signal[say] // why changes are not on disk, nil if they are
 	taken   *ui.Signal[say] // a shortcut that could not be had
 
-	edit editor
+	edit     editor
+	updating updating
+	upd      *ui.Signal[updateView]
 
 	tray    *mygo.Tray
 	panel   *mygo.Window // nil while closed
@@ -114,6 +116,7 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 		muted:        ui.NewSignal(false),
 		over:         ui.NewSignal(false),
 		percent:      ui.NewSignal(""),
+		upd:          ui.NewSignal(updateView{}),
 		taken:        ui.NewSignalFunc(say(nil), nil),
 		onMain:       mygo.RunOnMain,
 		settingsPath: vscode.DefaultPath(),
@@ -276,6 +279,7 @@ func (a *app) tick() {
 		a.release = nil
 	}
 	a.fetchSeries()
+	a.checkDue(time.Now())
 	a.timer.Reset(d)
 }
 
@@ -291,6 +295,7 @@ func (a *app) restore() {
 	a.applyMode()
 	a.applyLook()
 	a.applyProtection()
+	a.applyFloat()
 	if a.look().Veiled {
 		mygo.ClearNotifications()
 	}
@@ -497,14 +502,22 @@ func (a *app) menu() *mygo.Menu {
 	item := func(label string, fn func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { fn() }}
 	}
-	return mygo.NewMenu([]*mygo.MenuItem{
+	items := []*mygo.MenuItem{
 		item(w.Dashboard, a.open),
 		item(w.OpenPanel, a.summon),
 		item(w.ToggleLook, func() { a.toggleLook(); a.wake() }),
 		item(w.HideAll, a.toggleHidden),
 		mygo.Separator(),
-		item(w.Quit, mygo.App.Quit),
-	})
+	}
+	// Only with something to do about an update.
+	if label, fn := a.updateAction(a.look()); label != "" {
+		line := item(label, fn)
+		if fn == nil {
+			line = &mygo.MenuItem{Label: label, Disabled: true}
+		}
+		items = append(items, line)
+	}
+	return mygo.NewMenu(append(items, item(w.Quit, mygo.App.Quit)))
 }
 
 func (a *app) ready() {
@@ -545,6 +558,7 @@ func (a *app) ready() {
 	a.startFloat()
 	a.registerShortcuts()
 	a.update()
+	a.startUpdates()
 	a.tick()
 	a.backfill()
 }

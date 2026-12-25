@@ -186,6 +186,7 @@ func (a *app) summon() {
 // says the pin on the panel itself was pressed, which opens the other.
 func (a *app) setPinned(pinned, fromFloat bool) {
 	a.save(func(d *store.Data) error { d.Pinned = pinned; return nil })
+	a.edit.pinned.Set(pinned) // the settings may be open beside the panel
 	if pinned {
 		if a.panel != nil {
 			a.panel.Close()
@@ -197,6 +198,20 @@ func (a *app) setPinned(pinned, fromFloat bool) {
 		if fromFloat && a.panel == nil {
 			a.togglePanel()
 		}
+	}
+	a.keepFloat()
+}
+
+// applyFloat puts the panel as the data says, after the whole of it changed.
+func (a *app) applyFloat() {
+	switch {
+	case !a.data.Pinned:
+		a.closeFloat()
+		a.state.Shown = false
+	case a.float != nil:
+		a.float.SetOpacity(a.opacity())
+	case !a.hidden:
+		a.showFloat()
 	}
 	a.keepFloat()
 }

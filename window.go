@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"leek-desktop/internal/pnl"
 	"leek-desktop/internal/quote"
 	"leek-desktop/internal/store"
+	"leek-desktop/internal/updates"
 	"leek-desktop/internal/vscode"
 )
 
@@ -74,7 +76,9 @@ type editor struct {
 	pinned           *ui.Signal[bool]
 	opacity          *ui.Signal[float64] // in percent
 	atLogin          *ui.Signal[bool]    // the system's, not kept here
+	autoCheck        *ui.Signal[bool]
 	loginNote        *ui.Signal[say]
+	updateNote       *ui.Signal[say] // why a restart did not happen
 	showKey          *ui.Signal[ui.KeyShortcut]
 	hideKey, lookKey *ui.Signal[ui.KeyShortcut]
 }
@@ -93,8 +97,8 @@ func newEditor() editor {
 		asking:      ui.NewSignal(false), naming: ui.NewSignal(false), name: ui.NewSignal(""),
 		settings: ui.NewSignal(false), appearance: ui.NewSignal(0), protect: ui.NewSignal(true),
 		hideKey: ui.NewSignal(ui.KeyShortcut{}), lookKey: ui.NewSignal(ui.KeyShortcut{}), showKey: ui.NewSignal(ui.KeyShortcut{}),
-		mode: ui.NewSignal(0), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false),
-		loginNote: ui.NewSignalFunc(say(nil), nil),
+		mode: ui.NewSignal(0), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
+		loginNote: ui.NewSignalFunc(say(nil), nil), updateNote: ui.NewSignalFunc(say(nil), nil),
 	}
 }
 
@@ -515,6 +519,8 @@ func (a *app) openSettings() {
 	e.opacity.Set(float64(100 - a.data.Faded()))
 	e.atLogin.Set(mygo.App.OpenAtLogin())
 	e.loginNote.Set(nil)
+	e.updateNote.Set(nil)
+	e.autoCheck.Set(!a.data.NoUpdateCheck)
 	e.settings.Set(true)
 }
 
@@ -542,6 +548,67 @@ func (a *app) applySettings() {
 	if a.tray != nil {
 		a.registerShortcuts()
 	}
+}
+
+// unapplied reports whether the settings hold what Done has yet to take.
+func (a *app) unapplied() bool {
+	e := &a.edit
+	key := func(k *ui.Signal[ui.KeyShortcut], stored, fallback string) bool {
+		was, _ := ui.ParseKeyShortcut(keyOr(stored, fallback))
+		return k.Peek() != was
+	}
+	return e.appearance.Peek() == 1 != a.data.Plain || e.protect.Peek() == a.data.Unprotected ||
+		e.alerting.Peek() == a.data.Alerts.Off || key(e.showKey, a.data.ShowKey, showKey) ||
+		key(e.hideKey, a.data.HideKey, hideKey) || key(e.lookKey, a.data.LookKey, lookKey)
+}
+
+// updateRows are the version, where an update stands, and the daily check.
+func (a *app) updateRows(l look.Look, row func(label, note string, control func())) {
+	e := &a.edit
+	ui.Dynamic(func() {
+		v := a.upd.Get()
+		running := mygo.App.Version()
+		status := l.UpdateStatus(v.State, v.Version, running, v.Percent, runtime.GOOS == "windows")
+		row(l.VersionLine(running), status, func() {
+			button := func(label string, fn func()) {
+				ui.Button(label).Key("update").Disabled(fn == nil).OnClick(func() {
+					if fn != nil {
+						fn()
+					}
+				}).Style(small)
+			}
+			switch v.State {
+			case updates.Misplaced, updates.NoAccess:
+			case updates.Checking:
+				button(l.CheckNow(), nil)
+			case updates.Available:
+				button(l.UpdateNow(), a.download)
+			case updates.Downloading:
+				button(l.UpdateNow(), nil)
+			case updates.Ready:
+				button(l.RestartNow(), a.restart)
+			case updates.CheckFailed:
+				button(l.RetryNow(), func() { a.checkUpdate(true) })
+			case updates.UpdateFailed:
+				button(l.RetryNow(), a.download)
+			default:
+				button(l.CheckNow(), func() { a.checkUpdate(true) })
+			}
+		})
+		if label, url := updateLink(l, v); label != "" {
+			ui.Link(label, url).Key("update-link").Style(s.FontSize(11.5))
+		}
+	})
+	ui.Dynamic(func() {
+		if n := e.updateNote.Get(); n != nil {
+			ui.Text(n(l)).Style(muted)
+		}
+	})
+	row(l.AutoCheck(), l.AutoCheckNote(), func() {
+		ui.Switch(e.autoCheck, "").Label(l.AutoCheck()).OnChange(func() {
+			a.save(func(d *store.Data) error { d.NoUpdateCheck = !e.autoCheck.Peek(); return nil })
+		})
+	})
 }
 
 // modes are the choices of light and dark, the system's first.
@@ -613,6 +680,7 @@ func (a *app) settingsDialog(l look.Look) {
 				row(w.HideKey, "", func() { ui.ShortcutRecorder(e.hideKey).Label(w.HideKey) })
 				row(w.LookKey, "", func() { ui.ShortcutRecorder(e.lookKey).Label(w.LookKey) })
 				heading(w.General)
+				a.updateRows(l, row)
 				hide, _ := ui.ParseKeyShortcut(keyOr(a.saved.Peek().HideKey, hideKey))
 				row(w.Protect, l.ProtectNote(hide.String()), func() { ui.Switch(e.protect, "").Label(w.Protect) })
 				row(w.AtLogin, "", func() { ui.Switch(e.atLogin, "").Label(w.AtLogin).OnChange(a.setOpenAtLogin) })
@@ -868,6 +936,16 @@ func (a *app) sidebar(c *ui.Context, l look.Look, data store.Data, filter string
 				})
 			}
 			textButton("new-group", w.NewGroup, a.newGroup)
+		})
+		ui.Dynamic(func() {
+			a.upd.Get()
+			if label, fn := a.updateAction(l); label != "" {
+				if fn == nil {
+					ui.Text(label).Style(muted, s.Padding(5, 8))
+				} else {
+					textButton("update-line", label, fn)
+				}
+			}
 		})
 		a.status(l)
 		textButton("settings", w.Settings, a.openSettings)

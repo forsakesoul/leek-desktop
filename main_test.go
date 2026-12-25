@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"image"
 	"io"
@@ -26,6 +27,7 @@ import (
 	"leek-desktop/internal/look"
 	"leek-desktop/internal/quote"
 	"leek-desktop/internal/store"
+	"leek-desktop/internal/updates"
 )
 
 // The tests run inside the app, on a fake desktop.
@@ -93,10 +95,15 @@ func noneRevealing(t *testing.T, where string, texts []string) {
 // redOrGreen counts the pixels in the colors of a rise or a fall that have
 // another to their right. A colored word has them; the lone ones along the
 // edges of ClearType text, a column of each hue, do not count.
-func redOrGreen(img *image.RGBA) (n int) {
+func redOrGreen(img *image.RGBA) int {
 	// Those of the default theme, light, which is what a Tester shows.
-	up, down := style.Hex(palettes["slate"][0].up), style.Hex(palettes["slate"][0].down)
-	near := func(a, b uint8) bool { return max(int(a)-int(b), int(b)-int(a)) < 16 } // the console accent, a teal, is 18 away
+	return colorsOf(img, palettes["slate"][0])
+}
+
+// colorsOf is redOrGreen under another theme or appearance.
+func colorsOf(img *image.RGBA, p palette) (n int) {
+	up, down := style.Hex(p.up), style.Hex(p.down)
+	near := func(a, b uint8) bool { return max(int(a)-int(b), int(b)-int(a)) < 16 } // the console accent, a teal, is 18 from the slate green
 	colored := func(x, y int) bool {
 		c := img.RGBAAt(x, y) // zero outside
 		for _, want := range []style.Color{up, down} {
@@ -1296,4 +1303,179 @@ func TestAQuestionReadsAsAsked(t *testing.T) {
 		a.edit.asking.Set(false)
 		tt.Advance(time.Second)
 	}
+}
+
+// Veiled has no color of a rise or a fall in any theme, light or dark, and
+// the plain look has both.
+func TestNoRiseOrFallColorsInAnyTheme(t *testing.T) {
+	a := newTestApp(t)
+	for _, name := range themeNames {
+		for i, dark := range []bool{false, true} {
+			for _, plain := range []bool{false, true} {
+				a.data.Theme, a.data.Plain = name, plain
+				a.saved.Set(a.data.Clone())
+				for where, tt := range map[string]*ui.Tester{
+					"main":  ui.NewTester(a.mainView, 980, 600),
+					"panel": ui.NewTester(a.panelView, panelWidth, panelHeight),
+					"float": ui.NewTester(a.floatView, floatWidth, float32(floatHeight(len(a.data.Codes())))),
+				} {
+					tt.SetDark(dark)
+					tt.Frame()
+					if n := colorsOf(tt.Image(), palettes[name][i]); (n > 0) != plain {
+						t.Errorf("%s dark %v plain %v, %s: %d pixels", name, dark, plain, where, n)
+					}
+				}
+			}
+		}
+	}
+}
+
+// feed gives a test app a new version to find, and the main thread's work to run.
+func feed(a *app, version string, fail *error) (run func()) {
+	posted := make(chan func(), 64)
+	a.onMain = func(f func()) { posted <- f }
+	a.updating.find = func(context.Context) (*found, error) {
+		if *fail != nil {
+			return nil, *fail
+		}
+		return &found{version, func(_ context.Context, progress func(int64, int64)) error {
+			progress(42, 100)
+			return nil
+		}}, nil
+	}
+	return func() {
+		t := time.After(time.Second)
+		for {
+			select {
+			case f := <-posted:
+				f()
+			case <-time.After(50 * time.Millisecond):
+				return
+			case <-t:
+				return
+			}
+		}
+	}
+}
+
+func TestUpdatingAndRestarting(t *testing.T) {
+	a := newTestApp(t)
+	for _, code := range a.data.Stocks {
+		a.abbrTried[code] = true
+	}
+	fail := errors.New("Get https://github.com/x: no network")
+	run := feed(a, "9.0.0", &fail)
+	restarted := 0
+	a.updating.relaunch = func() { restarted++ }
+	state := func() updates.State { return a.upd.Peek().State }
+	menu := func() string {
+		label, _ := a.updateAction(a.look())
+		return label
+	}
+
+	a.checkUpdate(false) // in the background nothing is said of a failure
+	run()
+	if state() != updates.Idle || menu() != "" {
+		t.Errorf("after a silent failure: %v %q", state(), menu())
+	}
+	a.checkUpdate(true)
+	run()
+	if state() != updates.CheckFailed {
+		t.Errorf("asked for, and failed: %v", state())
+	}
+
+	fail = nil
+	a.checkUpdate(true)
+	run()
+	if state() != updates.Available || menu() != "Update to 9.0.0" {
+		t.Fatalf("found: %v %q", state(), menu())
+	}
+	a.hidden = true
+	if menu() != "" {
+		t.Error("hidden, the menu says of it")
+	}
+	a.hidden = false
+	a.download()
+	run()
+	if state() != updates.Ready || a.updating.record.Installing != "9.0.0" || menu() != "Restart to update" {
+		t.Fatalf("installed: %v %+v", state(), a.updating.record)
+	}
+	a.updating.started = time.Time{}
+	a.checkDue(time.Now().Add(48 * time.Hour))
+	a.checkUpdate(true)
+	if a.updating.checking || state() != updates.Ready {
+		t.Error("looks again while waiting for the restart")
+	}
+
+	// The window a blocked restart opens is drawn on the main thread.
+	done := make(chan struct{})
+	mygo.RunOnMain(func() {
+		defer close(done)
+		a.edit.holding.Set(true)
+		a.restart()
+		a.edit.holding.Set(false)
+		a.openSettings()
+		a.edit.appearance.Set(1) // chosen and not yet taken
+		a.restart()
+		if restarted != 0 {
+			t.Error("restarted over what was being filled in")
+		}
+		a.edit.appearance.Set(0)
+		a.restart()
+		if restarted != 1 {
+			t.Errorf("restarted %d times", restarted)
+		}
+		if a.window != nil {
+			a.window.Close()
+		}
+	})
+	<-done
+}
+
+// Off, nothing is asked; a start tells what became of the last update.
+func TestWhatAStartKnowsOfUpdating(t *testing.T) {
+	a := newTestApp(t)
+	asked := false
+	a.updating.find = func(context.Context) (*found, error) { asked = true; return nil, nil }
+	a.data.NoUpdateCheck = true
+	a.checkDue(time.Now())
+	if asked || a.updating.checking {
+		t.Error("asked though turned off")
+	}
+	a.updating.record = updates.Record{Installing: "9.0.0"}
+	a.keepRecord()
+	a.resumeUpdates(updates.Fine, "0.0.2", "")
+	if v := a.upd.Peek(); v.State != updates.UpdateFailed || v.Version != "9.0.0" || a.updating.record.Installing != "" {
+		t.Errorf("not applied: %+v", v)
+	}
+	a.resumeUpdates(updates.Fine, "0.0.2", "9.0.0")
+	if v := a.upd.Peek(); v.State != updates.Undone || v.Version != "9.0.0" {
+		t.Errorf("rolled back: %+v", v)
+	}
+}
+
+func TestRestoringMovesThePanelWithTheData(t *testing.T) {
+	a := newTestApp(t)
+	done := make(chan struct{})
+	fade := 0
+	mygo.RunOnMain(func() {
+		defer close(done)
+		a.setPinned(true, false)
+		a.data.Pinned = false
+		a.applyFloat()
+		if a.float != nil {
+			t.Error("the panel stays up over data that has none")
+		}
+		a.data.Pinned, a.data.Fade = true, &fade
+		a.applyFloat()
+		if a.float == nil || a.opacity() != 1 {
+			t.Error("the panel does not come with the data")
+		}
+		a.openSettings()
+		a.setPinned(false, false) // as the pin of the panel does, without a tray
+		if a.edit.pinned.Peek() {
+			t.Error("the switch still says pinned")
+		}
+	})
+	<-done
 }

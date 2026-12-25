@@ -47,6 +47,10 @@ func (t broken) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func init() {
 	focusable = false
+	// A rehearsal feeds its own build; no other trial run asks for updates.
+	if os.Getenv("LEEK_UPDATES") == "" {
+		updateFinder = nil
+	}
 	if mode := os.Getenv("LEEK_THEME"); mode != "" {
 		both := themes
 		themes = func(name string) (*ui.Theme, *ui.Theme) {

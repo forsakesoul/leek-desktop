@@ -122,6 +122,8 @@ type app struct {
 
 	listOn   bool        // the main window has its list, not put away
 	onScreen func() bool // there is a main window in sight
+	// When each index was last asked for.
+	indexAsked map[string]time.Time
 
 	settingsPath string // VS Code's, to import from
 	logDir       string // "" logs nowhere but to stderr
@@ -154,6 +156,7 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 		now:          time.Now,
 		settingsPath: vscode.DefaultPath(),
 		drawn:        ui.NewSignal(0),
+		indexAsked:   map[string]time.Time{},
 		fetching:     map[string]bool{}, slot: make(chan struct{}, 1), abbrTried: map[string]bool{},
 	}
 	if data.Broken != nil {
@@ -362,6 +365,7 @@ func (a *app) tick() {
 	// The indexes in sight go along, and count for nothing else.
 	asked := slices.Clone(codes)
 	for _, code := range a.marketCodes() {
+		a.indexAsked[code] = a.now()
 		if !slices.Contains(codes, code) {
 			asked = append(asked, code)
 		}
@@ -511,6 +515,7 @@ func (a *app) open() {
 		a.window.Restore()
 		a.window.Show()
 		a.window.Focus()
+		a.wantMarket()
 	}
 	mygo.App.Focus() // an app without a Dock icon stays behind otherwise
 	a.fetchSeries()

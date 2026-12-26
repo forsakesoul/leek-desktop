@@ -46,6 +46,8 @@ func TestParseNotices(t *testing.T) {
 		{"wide colon", answering(art, at, "贵州茅台：公告", "600519"), "公告"},
 		{"said twice", answering(art, at, "贵州茅台:贵州茅台公告", "600519"), "公告"},
 		{"the full name", answering(art, at, "贵州茅台:贵州茅台股份有限公司章程", "600519"), "贵州茅台股份有限公司章程"},
+		{"the longer name", answering(art, at, "贵州茅台:贵州茅台酒股份有限公司章程", "600519"), "贵州茅台酒股份有限公司章程"},
+		{"another full name", strings.Replace(answering(art, at, "宁德时代:宁德时代新能源科技股份有限公司章程", "600519"), `"short_name":"贵州茅台"`, `"short_name":"宁德时代"`, 1), "宁德时代新能源科技股份有限公司章程"},
 		{"no name", answering(art, at, "关于分红的公告", "600519"), "关于分红的公告"},
 		{"marks", answering(art, at, `贵州茅台:\u202e公\u0007告\u2066全\n文\u200f\u061c\u200b`, "600519"), "公告全 文"},
 		{"long", answering(art, at, strings.Repeat("长", 130), "600519"), strings.Repeat("长", 100)},

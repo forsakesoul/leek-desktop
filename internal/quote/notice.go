@@ -120,7 +120,7 @@ func noticeTitle(raw, name string) string {
 			if rest, ok := strings.CutPrefix(title, name+colon); ok {
 				title = strings.TrimSpace(rest)
 				// Said twice as a rule; but not out of the middle of the full name.
-				if again, ok := strings.CutPrefix(title, name); ok && !strings.HasPrefix(again, "股份") && !strings.HasPrefix(again, "集团") && !strings.HasPrefix(again, "有限") {
+				if again, ok := strings.CutPrefix(title, name); ok && !strings.HasPrefix(again, "股份") && !strings.HasPrefix(again, "集团") && !strings.Contains(again, "有限公司") {
 					title = strings.TrimLeft(again, ":： ")
 				}
 				break

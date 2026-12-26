@@ -67,6 +67,9 @@ func ticking(t *testing.T, stocks ...string) (*app, *sina, chan func()) {
 	answers := make(chan func(), 16)
 	a.onMain = func(f func()) { answers <- f }
 	a.onScreen = func() bool { return true }
+	// A Saturday, and it stays one: what is asked again goes by the clock.
+	clock := time.Date(2026, 12, 27, 3, 0, 0, 0, time.UTC)
+	a.now = func() time.Time { return clock }
 	timer := time.AfterFunc(time.Hour, func() {})
 	a.timer, a.release = timer, func() {}
 	t.Cleanup(func() { timer.Stop() })
@@ -301,6 +304,80 @@ func TestIndexesComingIntoSightAreAskedForOnce(t *testing.T) {
 	}
 }
 
+// Out of sight an index stands still, and its old number must not pass for
+// today's when the line comes back.
+func TestAnIndexOutOfSightTooLongIsAskedForAgain(t *testing.T) {
+	for name, c := range map[string]struct {
+		from time.Time
+		soon time.Duration // within the interval of its market
+		late time.Duration // past it
+	}{
+		"open":   {time.Date(2026, 12, 25, 2, 30, 0, 0, time.UTC), 4 * time.Second, 6 * time.Second},
+		"closed": {time.Date(2026, 12, 27, 2, 30, 0, 0, time.UTC), 4 * time.Minute, 6 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, net, answers := ticking(t, "sh600519")
+			clock := c.from
+			a.now = func() time.Time { return clock }
+			net.down = true // a failure counts as having asked
+			shown := true
+			a.onScreen, a.listOn = func() bool { return shown }, true
+			a.edit.filter.Set("a")
+			asks := func() int {
+				n := len(net.requests())
+				a.wantMarket()
+				take(answers)
+				return len(net.requests()) - n
+			}
+			if asks() == 0 {
+				t.Fatal("not asked to begin with")
+			}
+			shown = false
+			asks()
+			shown, clock = true, c.from.Add(c.soon)
+			if asks() != 0 {
+				t.Error("asked again within the interval")
+			}
+			clock = c.from.Add(c.late)
+			if asks() == 0 {
+				t.Error("an old number is left standing")
+			}
+			if asks() != 0 {
+				t.Error("asked twice at once")
+			}
+		})
+	}
+}
+
+// A window that hiding everything kept is asked for anew as it comes back.
+func TestHidingAllAndBackAsksForTheIndexesAgain(t *testing.T) {
+	clock := time.Date(2026, 12, 27, 3, 0, 0, 0, time.UTC)
+	a, on, _ := running(t, func() *app {
+		a := newTestApp(t)
+		a.data.Plain = true
+		a.saved.Set(a.data.Clone())
+		a.now = func() time.Time { return clock }
+		return a
+	})
+	on(func() {
+		a.open()
+		a.listOn = true // as the view says once it is drawn
+		a.wantMarket()
+		a.toggleHidden()
+		clock = clock.Add(time.Hour)
+		a.toggleHidden()
+		if got := a.indexAsked["sh000001"]; !got.Equal(clock) {
+			t.Errorf("last asked %v, back at %v", got, clock)
+		}
+		a.window.Close()
+	})
+	on(func() {
+		if a.listOn {
+			t.Error("a closed window still has its list")
+		}
+	})
+}
+
 func TestANewIndexNumberKeepsTheClick(t *testing.T) {
 	for _, name := range []string{"sh000001", "按涨跌幅排序，默认顺序"} {
 		a, _, _ := ticking(t, "sh600519", "sh000001")
@@ -336,6 +413,8 @@ func TestANarrowListDropsThePoints(t *testing.T) {
 		"least window":  {600, "a", false, false},
 		"beside a day":  {sideWidth + 300 + 532, "a", true, false},
 		"beside a day2": {sideWidth + 300 + 532, "all", true, false},
+		"short of room": {sideWidth + 529, "a", false, false},
+		"just enough":   {sideWidth + 530, "a", false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, _, _ := ticking(t, "sh600519")

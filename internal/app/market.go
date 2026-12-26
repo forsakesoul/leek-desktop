@@ -48,11 +48,13 @@ func (a *app) marketCodes() []string {
 	return indexes(a.data.Data, a.edit.filter.Peek())
 }
 
-// wantMarket asks at once for what has come into sight without a price. It is
-// called as the sight changes, never by an answer: a failure is not asked again.
+// wantMarket asks at once for what has come into sight and was not asked for
+// lately: out of sight an index stands still. It is called as the sight
+// changes, never by an answer: a failure is not asked again.
 func (a *app) wantMarket() {
-	for _, q := range a.quotes.Snapshot(a.marketCodes()) {
-		if q.Price <= 0 {
+	now := a.now()
+	for _, code := range a.marketCodes() {
+		if now.Sub(a.indexAsked[code]) >= quote.Interval([]string{code}, now) {
 			a.tick()
 			return
 		}

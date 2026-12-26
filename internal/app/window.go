@@ -31,7 +31,7 @@ const (
 	detailWidth = 268
 	wideEnough  = 880 // for the detail beside the list
 	gainRoom    = 540 // the least a list with a gain column is read in
-	pointsRoom  = 500 // and one with the points of three indexes
+	pointsRoom  = 530 // and one with the points of three indexes
 	// A second click on a row within this is the other half of a double one.
 	doubleClick = 400 * time.Millisecond
 )
@@ -473,7 +473,7 @@ func (a *app) totals(l look.Look, filter string) {
 		}
 		sum := a.summary()
 		today, total, notes := l.Totals(sum)
-		ui.Row().Style(across, s.Gap(14), s.Padding(0, 18, 8), s.Wrap(true)).Children(func() {
+		ui.Row().Style(across, s.GapX(14), s.GapY(2), s.Padding(0, 18, 8), s.Wrap(true)).Children(func() {
 			ui.Text(today).Style(digits, s.FontWeight(s.Semibold))
 			ui.Text(total).Style(digits)
 			if notes != "" {

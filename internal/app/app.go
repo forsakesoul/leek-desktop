@@ -583,6 +583,9 @@ func (a *app) toggleLook() {
 // applyLook puts what is not drawn by the views into the look: the menus
 // and fields of the system follow the app's language.
 func (a *app) applyLook() {
+	if !a.data.Plain {
+		a.forgetNotices()
+	}
 	// A field filled in while not veiled would stay readable.
 	a.edit.naming.Set(false)
 	// Nor what was typed or picked there.

@@ -122,6 +122,7 @@ func (a *app) candlesDue(now time.Time) (week, ok bool) {
 func (a *app) fetchCandles() {
 	// Due by the same beats as these.
 	a.fetchFacts()
+	a.firstNotices()
 	k := &a.kline
 	if k.busy || !a.shows() {
 		return

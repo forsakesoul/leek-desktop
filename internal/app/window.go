@@ -70,6 +70,7 @@ type editor struct {
 	bought, paid   *ui.Signal[string]
 
 	facts   factsState
+	notices noticesState
 	movedAt time.Time // when buttons of the detail last moved on their own
 
 	importing  *ui.Signal[bool] // the preview of a file to import is open
@@ -117,7 +118,7 @@ func newEditor() editor {
 		matches:   ui.NewSignalFunc([]quote.Match(nil), nil),
 		importing: ui.NewSignal(false), plan: ui.NewSignalFunc((*vscode.Plan)(nil), nil),
 		importNote: ui.NewSignalFunc(say(nil), nil), takeHeld: ui.NewSignal(true),
-		holdingWay: ui.NewSignal(0), bought: ui.NewSignal(""), paid: ui.NewSignal(""), facts: newFacts(),
+		holdingWay: ui.NewSignal(0), bought: ui.NewSignal(""), paid: ui.NewSignal(""), facts: newFacts(), notices: newNotices(),
 		ruling: ui.NewSignal(false), ruleKind: ui.NewSignal(0), ruleWay: ui.NewSignal(0), ruleValue: ui.NewSignal(""),
 		ruleNote: ui.NewSignalFunc(say(nil), nil), alerting: ui.NewSignal(true),
 		holding: ui.NewSignal(false), quantity: ui.NewSignal(""), cost: ui.NewSignal(""),
@@ -1376,6 +1377,7 @@ func (a *app) closeDetail() {
 	a.touch()
 	a.wantCandles("", live)
 	a.wantFacts("")
+	a.wantNotices("")
 }
 
 // tap is a click on a row, or Enter: it opens the detail, or closes the one
@@ -1573,6 +1575,7 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 			ui.Button(w.Rename).Key("rename").OnClick(a.calm(func() { a.rename(code) })).Style(small)
 			ui.Button(w.Remove).Key("remove").OnClick(a.calm(func() { a.remove(filter, code) })).Style(small)
 		})
+		a.noticesOf(l, code, width)
 	})
 }
 

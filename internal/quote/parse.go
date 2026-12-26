@@ -159,7 +159,8 @@ func parseSina(code, value string, now time.Time) (Quote, bool) {
 		q.Volume, q.Amount = num(f[8]), num(f[9])
 		q.at(time.DateTime, f[30]+" "+f[31], shanghai)
 	case strings.HasPrefix(code, "usr_"):
-		if len(f) < 36 {
+		// An index may stop short of the fields after the previous close.
+		if len(f) < 27 {
 			return q, false
 		}
 		price, prev := f[1], f[26]
@@ -169,7 +170,7 @@ func parseSina(code, value string, now time.Time) (Quote, bool) {
 			if num(f[21]) != 0 {
 				price = f[21]
 			}
-			if num(f[35]) != 0 {
+			if len(f) > 35 && num(f[35]) != 0 {
 				prev, day = f[35], f[35]
 			}
 		case m >= 16*60 && m < 20*60: // after the close

@@ -77,6 +77,7 @@ type app struct {
 	layout  *ui.Memo[store.Data]   // unnamed, changed only when it is
 	undo    *ui.Signal[*undone]    // nil but after a restore
 	prices  *ui.Signal[map[string]quote.Quote]
+	market  *ui.Signal[map[string]quote.Quote] // of the indexes, apart from what is listed
 	series  *ui.Signal[map[string]quote.Series]
 	rates   *ui.Signal[quote.Rates]
 	problem *ui.Signal[say] // why changes are not on disk, nil if they are
@@ -119,6 +120,9 @@ type app struct {
 	drawn *ui.Signal[int] // of the candles taken in
 	shows func() bool     // there is a chart to ask for
 
+	listOn   bool        // the main window has its list, not put away
+	onScreen func() bool // there is a main window in sight
+
 	settingsPath string // VS Code's, to import from
 	logDir       string // "" logs nowhere but to stderr
 	picking      bool   // the system's file dialog is up
@@ -137,6 +141,7 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 		saved:        ui.NewSignalFunc(data.Clone(), nil),
 		undo:         ui.NewSignal[*undone](nil),
 		prices:       ui.NewSignalFunc(map[string]quote.Quote{}, nil),
+		market:       ui.NewSignalFunc(map[string]quote.Quote{}, nil),
 		series:       ui.NewSignalFunc(map[string]quote.Series{}, nil),
 		rates:        ui.NewSignalFunc(quote.Rates{}, nil),
 		problem:      ui.NewSignalFunc(say(nil), nil),
@@ -156,6 +161,8 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 	}
 	a.layout = ui.NewMemoFunc(a.unnamed, func(x, y store.Data) bool { return reflect.DeepEqual(x, y) })
 	a.prices.Set(a.latest())
+	a.market.Set(a.indexQuotes())
+	a.onScreen = func() bool { return a.window != nil && !a.hidden }
 	a.readMinutes()
 	a.readCandles()
 	a.shows = a.chartShown
@@ -284,6 +291,7 @@ func (a *app) update() {
 	a.retitle()
 	prices := a.latest()
 	a.prices.Set(prices)
+	a.market.Set(a.indexQuotes())
 	a.settled()
 	// The price polled anyway carries each series on, a point a minute.
 	series := maps.Clone(a.series.Peek())
@@ -336,17 +344,30 @@ func (a *app) gotRates(rates quote.Rates, err error) {
 	a.wake()
 }
 
+// pace is how long until the next fetch, going by what is listed alone.
+func (a *app) pace(now time.Time) time.Duration {
+	codes := a.data.Codes()
+	if !a.quotes.Loaded(codes) {
+		return quote.Busy
+	}
+	return quote.Interval(codes, now)
+}
+
 // tick fetches and sets the time of the next one.
 func (a *app) tick() {
 	if a.timer == nil {
 		return // not running, as in most tests
 	}
 	codes := a.data.Codes()
-	a.quotes.Refresh(codes, func() { a.onMain(a.update) })
-	d := quote.Interval(codes, time.Now())
-	if !a.quotes.Loaded(codes) {
-		d = quote.Busy
+	// The indexes in sight go along, and count for nothing else.
+	asked := slices.Clone(codes)
+	for _, code := range a.marketCodes() {
+		if !slices.Contains(codes, code) {
+			asked = append(asked, code)
+		}
 	}
+	a.quotes.Refresh(asked, func() { a.onMain(a.update) })
+	d := a.pace(time.Now())
 	// App Nap would stretch the 5 seconds, with no window in sight.
 	if d == quote.Busy && a.release == nil {
 		a.release = mygo.Power.KeepRunning("Refreshing")
@@ -480,11 +501,12 @@ func (a *app) open() {
 			Content:           ui.View(a.mainView),
 		})
 		a.window.OnClosed(func() {
-			a.window, a.sort.inside = nil, false
+			a.window, a.sort.inside, a.listOn = nil, false, false
 			a.closeDetail()
 		})
 		a.edit.period.Set(live)
 		a.resort() // the order stays over a closed window, taken anew
+		a.wantMarket()
 	} else {
 		a.window.Restore()
 		a.window.Show()

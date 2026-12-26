@@ -31,6 +31,7 @@ const (
 	detailWidth = 268
 	wideEnough  = 880 // for the detail beside the list
 	gainRoom    = 540 // the least a list with a gain column is read in
+	pointsRoom  = 500 // and one with the points of three indexes
 	// A second click on a row within this is the other half of a double one.
 	doubleClick = 400 * time.Millisecond
 )
@@ -95,6 +96,7 @@ type editor struct {
 	tones            *ui.Signal[int]
 	choosing         *ui.Signal[bool] // the small panel is being chosen for
 	quiet            *ui.Signal[bool] // the icon alone while closed
+	indexes          *ui.Signal[bool] // the line of them above the list
 	protect          *ui.Signal[bool]
 	pinned           *ui.Signal[bool]
 	opacity          *ui.Signal[float64] // in percent
@@ -124,7 +126,7 @@ func newEditor() editor {
 		settings: ui.NewSignal(false), appearance: ui.NewSignal(0), protect: ui.NewSignal(true),
 		hideKey: ui.NewSignal(ui.KeyShortcut{}), lookKey: ui.NewSignal(ui.KeyShortcut{}), showKey: ui.NewSignal(ui.KeyShortcut{}),
 		prevKey: ui.NewSignal(ui.KeyShortcut{}), nextKey: ui.NewSignal(ui.KeyShortcut{}),
-		mode: ui.NewSignal(0), tones: ui.NewSignal(0), choosing: ui.NewSignal(false), quiet: ui.NewSignal(false), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
+		mode: ui.NewSignal(0), tones: ui.NewSignal(0), choosing: ui.NewSignal(false), quiet: ui.NewSignal(false), indexes: ui.NewSignal(false), pinned: ui.NewSignal(false), opacity: ui.NewSignal(0.0), atLogin: ui.NewSignal(false), autoCheck: ui.NewSignal(true),
 		loginNote: ui.NewSignalFunc(say(nil), nil), updateNote: ui.NewSignalFunc(say(nil), nil),
 		logNote:   ui.NewSignalFunc(say(nil), nil),
 		restoring: ui.NewSignal(false), backup: ui.NewSignalFunc((*vscode.Backup)(nil), nil),
@@ -666,6 +668,7 @@ func (a *app) openSettings() {
 	e.tones.Set(max(0, slices.Index(tones, a.data.Tones)))
 	e.pinned.Set(a.data.Pinned)
 	e.quiet.Set(a.data.QuietClosed)
+	e.indexes.Set(!a.data.NoMarket)
 	e.opacity.Set(float64(100 - a.data.Faded()))
 	e.atLogin.Set(mygo.App.OpenAtLogin())
 	e.loginNote.Set(nil)
@@ -830,6 +833,11 @@ func (a *app) settingsDialog(l look.Look) {
 					row(w.Tones, "", func() {
 						ui.Segmented(e.tones, w.ToneNames[:]...).Label(w.Tones).OnChange(func() {
 							a.save(func(d *store.Data) error { d.Tones = tones[e.tones.Peek()]; return nil })
+						})
+					})
+					row(l.MarketHead(), "", func() {
+						ui.Switch(e.indexes, "").Label(l.MarketHead()).OnChange(func() {
+							a.save(func(d *store.Data) error { d.NoMarket = !e.indexes.Peek(); return nil })
 						})
 					})
 				}
@@ -1729,7 +1737,10 @@ func (a *app) dialogs(l look.Look) {
 }
 
 // listShape is what of the list the room allows.
-type listShape struct{ tight, noGain bool }
+type listShape struct {
+	tight, noGain bool
+	bare          bool // too narrow for the points of the indexes
+}
 
 // panes is what of the window shows beside the sidebar.
 type panes struct {
@@ -1764,7 +1775,18 @@ func (a *app) mainView() {
 		if p.detail {
 			width -= side.Get()
 		}
-		return listShape{tight: charted, noGain: charted || width < gainRoom}
+		return listShape{tight: charted, noGain: charted || width < gainRoom, bare: width < pointsRoom}
+	})
+	// The indexes that come into sight are asked for without the wait.
+	type sight struct {
+		list    bool
+		indexes string
+	}
+	ui.Watch(func() sight {
+		return sight{show.Get().list, strings.Join(indexes(a.saved.Get(), e.filter.Get()), ",")}
+	}, func(v, _ sight) {
+		a.listOn = v.list
+		a.wantMarket()
 	})
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Dynamic(func() {
@@ -1832,6 +1854,7 @@ func (a *app) listPane(c *ui.Context, l look.Look, filter string, show func() pa
 		})
 		a.totals(l, filter)
 		a.searchResults(l, filter)
+		a.marketLine(l, filter, shape)
 		a.list(l, filter, shape)
 		ui.Dynamic(func() {
 			if filter == "crypto" && !l.Veiled && len(shown(a.layout.Get(), filter)) > 0 {

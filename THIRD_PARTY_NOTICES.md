@@ -2,7 +2,7 @@
 
 Probelet 包含下列第三方代码、规则和数据，它们各自保留原许可证，全文如下。
 
-## MyGo (github.com/egoist/mygo) v1.0.0-beta.16
+## MyGo (github.com/egoist/mygo) v1.0.0-beta.17
 
 MIT
 

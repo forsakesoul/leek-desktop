@@ -369,7 +369,7 @@ func TestTheStepKeysLabelIsOneLine(t *testing.T) {
 		w := a.look().Words()
 		one, ok := tt.Find(w.ShowKey)
 		two, found := tt.Find(w.StepKeys)
-		if !ok || !found || two.H != one.H {
+		if !ok || !found || !near(two.H, one.H) {
 			t.Errorf("plain %v: %q is %v high, %q %v", plain, w.StepKeys, two.H, w.ShowKey, one.H)
 		}
 	}

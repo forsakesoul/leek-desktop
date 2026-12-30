@@ -41,6 +41,10 @@ func clickAcross(t *testing.T, a *app, tt *ui.Tester, name string) {
 	tt.Advance(time.Second)
 }
 
+// near is for places and sizes that differ by less than a row or a line can:
+// platforms measure glyphs differently.
+func near(a, b float32) bool { return a-b < 1 && b-a < 1 }
+
 // Quotes are refreshed every few seconds: a click under way, and the place of
 // the keyboard, outlast it.
 func TestAClickOutlastsARefresh(t *testing.T) {

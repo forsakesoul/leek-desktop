@@ -44,7 +44,7 @@ func TestTheFactsStandInTwoColumnsBeforeTheyCome(t *testing.T) {
 	a, tt, now := facing(t, "sh600519")
 	for _, pair := range [][2]string{{"今开", "昨收"}, {"最高", "最低"}, {"成交额", "换手率"}, {"市盈率", "总市值"}} {
 		l, r := rect(t, tt, pair[0]), rect(t, tt, pair[1])
-		if l.Y != r.Y || l.X >= r.X {
+		if !near(l.Y, r.Y) || l.X >= r.X {
 			t.Errorf("%v not side by side: %v %v", pair, l, r)
 		}
 	}

@@ -88,7 +88,7 @@ func TestLongPricesStandInOneColumn(t *testing.T) {
 		q.Open, q.High, q.Low, q.DayClose = at, at, at, at
 		prices[marked] = q
 		a.prices.Set(prices)
-		return rect(t, tt, "今开").Y == rect(t, tt, "昨收").Y
+		return near(rect(t, tt, "今开").Y, rect(t, tt, "昨收").Y)
 	}
 	if !columns(999999) || columns(1000000) {
 		t.Error("the columns do not give way at seven figures")

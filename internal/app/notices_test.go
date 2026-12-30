@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"leek-desktop/internal/look"
 	"leek-desktop/internal/quote"
 )
 
@@ -293,6 +294,8 @@ func TestOnlyASharesGetTheBlock(t *testing.T) {
 }
 
 func TestVeiledThereAreNoNoticesAndNoneAreAskedFor(t *testing.T) {
+	defer func(mac bool) { look.Mac = mac }(look.Mac)
+	look.Mac = true
 	a, b, wait, _ := posting(t)
 	a.openCode("sh600519")
 	tt := drawn(a)

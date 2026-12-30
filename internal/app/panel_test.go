@@ -21,6 +21,26 @@ func inPanels(a *app) (*ui.Tester, *ui.Tester) {
 }
 
 func TestWhatIsChosenForThePanels(t *testing.T) {
+	// A short panel has the last rows under the foot, as taller rows do on
+	// some platforms.
+	for name, height := range map[string]float32{"full": panelHeight, "short": panelHeight - 60} {
+		t.Run(name, func(t *testing.T) { choosing(t, height) })
+	}
+}
+
+// scrollTo brings the row showing name towards the middle of the panel's list.
+func scrollTo(t *testing.T, tt *ui.Tester, name string, height float32) {
+	t.Helper()
+	r, ok := tt.Find(name)
+	if !ok {
+		t.Fatalf("no %s in %q", name, tt.Texts())
+	}
+	mid := ui.Point{X: panelWidth / 2, Y: height / 2}
+	tt.Scroll(mid, 0, r.Y+r.H/2-mid.Y)
+	tt.Advance(time.Second)
+}
+
+func choosing(t *testing.T, height float32) {
 	name := func(code string, a *app) string { return look.Alias(code, a.data.Aliases[code]) }
 	a := newTestApp(t)
 	panel, float := inPanels(a)
@@ -31,10 +51,19 @@ func TestWhatIsChosenForThePanels(t *testing.T) {
 	if err := panel.Click("Choose"); err != nil {
 		t.Fatal(err, panel.Texts())
 	}
+	panel.Resize(panelWidth, height)
 	panel.Advance(time.Second)
+	codes := a.data.Codes()
+	last := name(codes[len(codes)-1], a)
+	below, _ := panel.Find(last)
 	// Ticking off all but two: a tick is not lost to a refresh.
-	for _, code := range a.data.Codes()[2:] {
+	for _, code := range codes[2:] {
+		scrollTo(t, panel, name(code, a), height)
 		clickAcross(t, a, panel, name(code, a))
+	}
+	scrollTo(t, panel, last, height)
+	if at, _ := panel.Find(last); height < panelHeight && at.Y >= below.Y {
+		t.Errorf("the last row did not move up: %v %v", below, at)
 	}
 	want := []string{"sh600519", "sh000001"}
 	if got := a.data.PanelCodes(); !slices.Equal(got, want) {

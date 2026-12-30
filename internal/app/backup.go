@@ -59,6 +59,7 @@ func (a *app) replace(kind string, edit func(*store.Data)) error {
 	clear(a.abbrTried)
 	a.closeDetail()
 	a.sort.touched = time.Time{} // that was no click on the list
+	a.dragged.Set(nil)
 	a.saved.Set(a.data.Clone())
 	a.expireUndo()
 	a.update()

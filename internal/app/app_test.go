@@ -793,10 +793,16 @@ func TestReorderingAFilteredView(t *testing.T) {
 	}
 	// Among all services a fund cannot go among the stocks.
 	a.move("all", []int{7}, 0)
-	a.move("all", []int{0}, 8)
 	if !slices.Equal(stocks(), want) || len(a.data.FundGroups[0].Codes) != 1 {
-		t.Errorf("after moving across: %v", stocks())
+		t.Errorf("after moving a fund across: %v", stocks())
 	}
+	// A stock dragged among the funds stops at the last of the stocks.
+	a.move("all", []int{0}, 8)
+	across := []string{"sh600519", "hk00700", "usr_aapl", "sh000001", "nf_IF0", "hf_CL", "sz000001"}
+	if !slices.Equal(stocks(), across) || len(a.data.FundGroups[0].Codes) != 1 {
+		t.Errorf("after moving a stock across: %v", stocks())
+	}
+	a.move("all", []int{6}, 0)
 
 	// The same by dragging.
 	a.edit.filter.Set("a")

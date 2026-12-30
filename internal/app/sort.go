@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"leek-desktop/internal/look"
+	"leek-desktop/internal/store"
 )
 
 const (
@@ -27,6 +28,7 @@ type sorting struct {
 	touched time.Time            // the last click or key on the rows, or ‹ ›
 	lists   int                  // views of it on screen
 	inside  bool                 // the pointer is in the main list or the small panel
+	held    bool                 // a row of the main list is being dragged
 	blank   []string             // those without a price when it was
 	pending bool                 // quotes have come that it was not taken of
 	armed   bool                 // a later try is on its way
@@ -187,13 +189,14 @@ func (a *app) inUse(s *sorting) bool {
 	if s != &a.sort {
 		return s.inside || a.over.Peek() || a.edit.choosing.Peek()
 	}
-	return s.inside || slices.ContainsFunc(a.mainDialogs(), func(o *ui.Signal[bool]) bool { return o.Peek() })
+	return s.inside || s.held || slices.ContainsFunc(a.mainDialogs(), func(o *ui.Signal[bool]) bool { return o.Peek() })
 }
 
 func (a *app) touch() { a.sort.touched = a.now() }
 
 // setSort is the one way the order is chosen.
 func (a *app) setSort(way string) {
+	a.dragged.Set(nil)
 	a.data.Sort = way
 	a.persist()
 	a.saved.Set(a.data.Clone())
@@ -236,4 +239,67 @@ func (a *app) resortNew() {
 	if unplaced(&a.side, a.data.Codes()) {
 		a.resortSide()
 	}
+}
+
+// dragUndo is the orders as they were before a drag left the sorted list.
+type dragUndo struct {
+	sort   string
+	stocks []string
+	groups [][]string
+}
+
+func (a *app) beforeDrag() *dragUndo {
+	u := &dragUndo{sort: a.data.Sort, stocks: slices.Clone(a.data.Stocks)}
+	for _, g := range a.data.FundGroups {
+		u.groups = append(u.groups, slices.Clone(g.Codes))
+	}
+	return u
+}
+
+// expireDrag forgets the undo of a drag once something is listed or no longer:
+// its orders would not be of what there is.
+func (a *app) expireDrag() {
+	u := a.dragged.Peek()
+	if u == nil {
+		return
+	}
+	same := len(u.stocks) == len(a.data.Stocks) && slices.EqualFunc(u.groups, a.data.FundGroups, func(codes []string, g store.Group) bool {
+		return len(codes) == len(g.Codes)
+	})
+	if !same {
+		a.dragged.Set(nil)
+	}
+}
+
+func (a *app) undoDrag() {
+	u := a.dragged.Peek()
+	if u == nil {
+		return
+	}
+	a.dragged.Set(nil)
+	if a.change(func(d *store.Data) error {
+		d.Sort, d.Stocks = u.sort, u.stocks
+		for i, codes := range u.groups {
+			d.FundGroups[i].Codes = codes
+		}
+		return nil
+	}) {
+		a.resortAll()
+		a.wake()
+	}
+}
+
+// dragBanner is never up with undoBanner: a restore's undo does not look at
+// the way of sorting, so a drag that changes only that would leave it standing.
+func (a *app) dragBanner(l look.Look) {
+	ui.Dynamic(func() {
+		if a.dragged.Get() == nil {
+			return
+		}
+		ui.Row().Style(across, s.Gap(8), s.Padding(6, 16), s.Background(colorSel)).Children(func() {
+			ui.Text(l.NowManual()).Style(s.Grow(1), s.MinWidth(0))
+			ui.Button(l.Undo()).Key("undo-drag").OnClick(a.undoDrag).Style(small)
+			ui.Button(l.GotIt()).Key("keep-drag").OnClick(func() { a.dragged.Set(nil) }).Style(small)
+		})
+	})
 }

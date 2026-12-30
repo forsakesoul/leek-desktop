@@ -73,7 +73,7 @@ func screen(t *testing.T, a *app, tt *ui.Tester) []string {
 	y := map[string]float32{}
 	var codes []string
 	for _, c := range a.data.Codes() {
-		if r, ok := tt.Find(label(tt, c)); ok {
+		if r, ok := tt.Find(label(tt, c)); ok && label(tt, c) != "" {
 			y[c], codes = r.Y, append(codes, c)
 		}
 	}
@@ -90,8 +90,9 @@ func wantOrder(t *testing.T, step string, got, want []string) {
 
 func rowAt(t *testing.T, tt *ui.Tester, code string) ui.Point {
 	t.Helper()
-	r, ok := tt.Find(label(tt, code))
-	if !ok {
+	name := label(tt, code)
+	r, ok := tt.Find(name)
+	if name == "" || !ok {
 		t.Fatal("no row of " + code)
 	}
 	return r.Center()
@@ -127,14 +128,9 @@ func TestTheHeadKeepsTheKeyboard(t *testing.T) {
 	}
 }
 
-func TestASortedListDoesNotDrag(t *testing.T) {
+func TestASortedListOffersTheWayBack(t *testing.T) {
 	a, tt, _ := ranked(t, wideW)
 	press(t, tt, byHand)
-	from, to := rowAt(t, tt, "hk00700"), rowAt(t, tt, "usr_aapl")
-	tt.Drag(from, to)
-	wantOrder(t, "after a drag", a.data.Codes(), manual)
-	a.move("all", []int{0}, 3)
-	wantOrder(t, "after a move", a.data.Codes(), manual)
 	if err := tt.RightClick(label(tt, "hk00700")); err != nil {
 		t.Fatal(err)
 	}
@@ -145,11 +141,6 @@ func TestASortedListDoesNotDrag(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantOrder(t, "back", screen(t, a, tt), manual)
-	from, to = rowAt(t, tt, "sh600519"), rowAt(t, tt, "hk00700")
-	tt.Drag(from, ui.Point{X: to.X, Y: to.Y + 10})
-	if a.data.Codes()[0] == "sh600519" {
-		t.Fatal("the order by hand no longer drags")
-	}
 }
 
 var turned = map[string]float64{"sh600519": 9, "sh000001": 8, "hk00700": -9, "usr_aapl": 7, "sz000001": 6, "nf_IF0": 5, "110022": 4}

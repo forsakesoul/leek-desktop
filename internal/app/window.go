@@ -196,6 +196,7 @@ func (a *app) change(edit func(*store.Data) error) bool {
 	if !a.save(edit) {
 		return false
 	}
+	a.expireDrag()
 	a.resortNew()
 	a.settle(at)
 	a.tick()
@@ -227,43 +228,91 @@ func shown(data store.Data, filter string) []string {
 	return data.Codes()
 }
 
-// move reorders what filter shows, writing it back into the whole order.
-// Across stocks and funds there is no order to write, so that does nothing.
-// Those on top and the rest are moved among themselves: rows and to are of
-// what is on screen, and to past the part of the rows stops at its edge.
-func (a *app) move(filter string, rows []int, to int) {
-	if direction(a.data.Sort) != 0 || len(rows) == 0 {
-		return // the rows are not where their order by hand has them
+// move puts the rows of what filter shows before to, both as on screen, and
+// makes the order seen the order by hand. Those on top and the rest are moved
+// among themselves, a move past their part stopping at its edge. Across stocks
+// and funds there is no order to write, so in "all" funds do not move. It
+// reports whether anything was written: a move that changes no order is not.
+func (a *app) move(filter string, rows []int, to int) bool {
+	by := direction(a.data.Sort)
+	disp := a.arrange(shown(a.data.Data, filter), a.data.Top, by)
+	if len(rows) == 0 || to < 0 || to > len(disp) || rows[0] < 0 || rows[0] >= len(disp) {
+		return false
 	}
-	a.change(func(d *store.Data) error {
-		disp := project(shown(*d, filter), nil, d.Top, 0)
-		if to < 0 || to > len(disp) || rows[0] < 0 || rows[0] >= len(disp) {
-			return nil
+	code := disp[rows[0]]
+	top := slices.Contains(a.data.Top, code)
+	// The part of disp that is of codes and on top, or not.
+	part := func(codes []string, top bool) []string {
+		return slices.DeleteFunc(slices.Clone(disp), func(c string) bool {
+			return !slices.Contains(codes, c) || slices.Contains(a.data.Top, c) != top
+		})
+	}
+	writable := a.data.Stocks
+	if g, ok := group(filter, a.data.Data); ok {
+		writable = a.data.FundGroups[g].Codes
+	}
+	dragged := part(writable, top)
+	at := make([]int, len(rows))
+	for n, i := range rows {
+		if i < 0 || i >= len(disp) {
+			return false
 		}
-		from, end, part := movable(*d, filter, disp[rows[0]])
-		at := make([]int, len(rows))
-		for n, i := range rows {
-			if at[n] = i - from; at[n] < 0 || at[n] >= len(part) {
-				return nil
+		if at[n] = slices.Index(dragged, disp[i]); at[n] < 0 {
+			return false
+		}
+	}
+	before := 0
+	for _, c := range disp[:to] {
+		if slices.Contains(dragged, c) {
+			before++
+		}
+	}
+	moved := store.Reorder(dragged, dragged, at, before)
+	if slices.Equal(moved, dragged) {
+		return false
+	}
+	var was *dragUndo
+	if by != 0 {
+		was = a.beforeDrag()
+	}
+	if !a.change(func(d *store.Data) error {
+		// write puts the part in the order given into the places it has.
+		write := func(all, order []string) []string { return store.Reorder(all, order, nil, 0) }
+		sets := []*[]string{&d.Stocks}
+		g, grouped := group(filter, *d)
+		if grouped {
+			sets = []*[]string{&d.FundGroups[g].Codes}
+		} else if filter == "all" && by != 0 {
+			for i := range d.FundGroups {
+				sets = append(sets, &d.FundGroups[i].Codes)
 			}
 		}
-		switch {
-		case to < from:
-			to = 0
-		case to > end:
-			to = len(part)
-		case to-from > len(part):
-			return nil // among the funds, which have no order here
-		default:
-			to -= from
+		for _, set := range sets {
+			// By hand only what was dragged: a fund of two groups shows in
+			// "all" where the first has it.
+			if by != 0 {
+				for _, on := range []bool{true, false} {
+					if p := part(*set, on); !slices.Contains(p, code) {
+						*set = write(*set, p)
+					}
+				}
+			}
+			if slices.Contains(*set, code) {
+				*set = write(*set, moved)
+			}
 		}
-		if g, ok := group(filter, *d); ok {
-			d.FundGroups[g].Codes = store.Reorder(d.FundGroups[g].Codes, part, at, to)
-		} else {
-			d.Stocks = store.Reorder(d.Stocks, part, at, to)
+		if by != 0 {
+			d.Sort = "hand"
 		}
 		return nil
-	})
+	}) {
+		return false
+	}
+	if was != nil {
+		a.undo.Set(nil) // one undo at a time
+		a.dragged.Set(was)
+	}
+	return true
 }
 
 // movable is where on screen, by hand, the part of code is, on top or not:
@@ -1316,15 +1365,25 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 		data := a.layout.Get()
 		return a.arrange(shown(data, filter), data.Top, a.by.Get())
 	}
-	// A list is made for each order: it starts at its top, and takes a drag
-	// only in the order by hand.
+	// A list is made for each order, and starts at its top unless a drag made
+	// it.
 	ui.DynamicOn(a.by.Get, func(by int) { a.rows(l, filter, shape, codes, by) })
 }
 
 func (a *app) rows(l look.Look, filter string, shape func() listShape, codes func() []string, by int) {
 	w := l.Words()
 	a.sort.lists++
-	ui.OnCleanup(func() { a.sort.lists, a.sort.inside = a.sort.lists-1, false })
+	// The end of a drag is not told to a list that has gone.
+	ui.OnCleanup(func() { a.sort.lists, a.sort.inside, a.sort.held = a.sort.lists-1, false, false })
+	// A drop made by writing keeps the next list where this one is scrolled.
+	at := a.keptScroll
+	if at == nil {
+		at = ui.NewScrollState()
+	}
+	a.keptScroll = nil
+	// MyGo tells a list by a number it uses again: a drop from the list this
+	// one took the place of must not pass for one of its own.
+	lifted := false
 	// Quotes may have come while the list was put away.
 	fresh := true
 	ui.AfterFrame(func() {
@@ -1367,6 +1426,17 @@ func (a *app) rows(l look.Look, filter string, shape func() listShape, codes fun
 				a.edit.selected.Set(a.edit.opened.Peek())
 			}
 		})
+		// The order holds still until the drag ends, which is told before the
+		// drop: nothing is taken here, only tried once the time has passed.
+		r.Element().OnDragging(func(on bool) {
+			if on {
+				lifted, a.sort.held = true, true
+				return
+			}
+			a.touch()
+			a.sort.held = false
+			a.retry(&a.sort)
+		})
 		made := ui.NewMemo(func() item { return a.itemOf(l, code, shape()) })
 		ui.DynamicOn(made.Get, func(it item) {
 			var gain func()
@@ -1397,12 +1467,16 @@ func (a *app) rows(l look.Look, filter string, shape func() listShape, codes fun
 			})
 		})
 	}).SelectionColor(colorSel).Select(a.edit.selected).OnActivate(a.tap)
-	if by == 0 {
-		list.Reorder(func(rows []int, to int) {
-			a.move(filter, rows, to)
-			a.edit.selected.Set(a.edit.opened.Peek()) // the drag marked its row
-		})
-	}
+	list.Reorder(func(rows []int, to int) {
+		if lifted {
+			a.keptScroll = at
+			if !a.move(filter, rows, to) {
+				a.keptScroll = nil
+			}
+		}
+		a.edit.selected.Set(a.edit.opened.Peek()) // the drag marked its row
+	})
+	list.TrackScroll(at)
 	list.Label(w.List).Style(s.Grow(1), s.MinHeight(0)).OnHover(func(in bool) {
 		a.sort.inside = in
 		if !in {
@@ -1887,6 +1961,7 @@ func (a *app) mainView() {
 					// Above both panes: whichever is put away, these are seen.
 					a.hint(l)
 					a.undoBanner(l)
+					a.dragBanner(l)
 					a.problemBanner(l)
 					ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 						ui.DynamicOn(func() bool { return show.Get().list }, func(on bool) {

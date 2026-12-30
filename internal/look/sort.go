@@ -26,6 +26,9 @@ func (l Look) SortBy(by int) string {
 // ManualOrder leaves the sorted list for the order by hand.
 func (l Look) ManualOrder() string { return l.pick("恢复手动顺序", "Back to manual order") }
 
+// NowManual heads the undo of a drag.
+func (l Look) NowManual() string { return l.pick("已转为手动顺序", "Now in manual order") }
+
 // Top names what puts a row before the rest, or back among them.
 func (l Look) Top(on bool) string {
 	if on {

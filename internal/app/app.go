@@ -76,12 +76,16 @@ type app struct {
 	saved   *ui.Signal[store.Data] // a copy of data's
 	layout  *ui.Memo[store.Data]   // unnamed, changed only when it is
 	undo    *ui.Signal[*undone]    // nil but after a restore
-	prices  *ui.Signal[map[string]quote.Quote]
-	market  *ui.Signal[map[string]quote.Quote] // of the indexes, apart from what is listed
-	series  *ui.Signal[map[string]quote.Series]
-	rates   *ui.Signal[quote.Rates]
-	problem *ui.Signal[say] // why changes are not on disk, nil if they are
-	taken   *ui.Signal[say] // a shortcut that could not be had
+	dragged *ui.Signal[*dragUndo]  // nil but after a drag left the sorted list
+	// keptScroll is where the list a drag was dropped on is scrolled, for the
+	// one the write makes.
+	keptScroll *ui.ScrollState
+	prices     *ui.Signal[map[string]quote.Quote]
+	market     *ui.Signal[map[string]quote.Quote] // of the indexes, apart from what is listed
+	series     *ui.Signal[map[string]quote.Series]
+	rates      *ui.Signal[quote.Rates]
+	problem    *ui.Signal[say] // why changes are not on disk, nil if they are
+	taken      *ui.Signal[say] // a shortcut that could not be had
 
 	edit     editor
 	sort     sorting // of the main window's list
@@ -146,6 +150,7 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 		quotes: quotes, data: data, edit: newEditor(), sort: newSorting(), side: newSorting(),
 		saved:        ui.NewSignalFunc(data.Clone(), nil),
 		undo:         ui.NewSignal[*undone](nil),
+		dragged:      ui.NewSignal[*dragUndo](nil),
 		prices:       ui.NewSignalFunc(map[string]quote.Quote{}, nil),
 		market:       ui.NewSignalFunc(map[string]quote.Quote{}, nil),
 		series:       ui.NewSignalFunc(map[string]quote.Series{}, nil),
@@ -415,6 +420,7 @@ func (a *app) restore() {
 	a.problem.Set(nil)
 	a.saved.Set(a.data.Clone())
 	a.undo.Set(nil)
+	a.dragged.Set(nil)
 	a.closeDetail()
 	a.applyMode()
 	a.applyLook()

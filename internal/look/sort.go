@@ -12,8 +12,7 @@ func (l Look) ChangeHead(by int) string {
 	return head
 }
 
-// SortBy names the order the change column is in, or for the order by hand
-// the one a click brings.
+// SortBy names the order the change column is in.
 func (l Look) SortBy(by int) string {
 	switch {
 	case by < 0:
@@ -21,8 +20,19 @@ func (l Look) SortBy(by int) string {
 	case by > 0:
 		return l.pick("按涨跌幅排序，从高到低", "Sort by change, high to low")
 	}
-	return l.pick("按涨跌幅排序，默认顺序", "Sort by change, default order")
+	return l.pick("按涨跌幅排序，手动顺序", "Sort by change, manual order")
 }
 
 // ManualOrder leaves the sorted list for the order by hand.
 func (l Look) ManualOrder() string { return l.pick("恢复手动顺序", "Back to manual order") }
+
+// Top names what puts a row before the rest, or back among them.
+func (l Look) Top(on bool) string {
+	if on {
+		return l.pick("取消置顶", "Unpin from top")
+	}
+	return l.pick("置顶", "Pin to top")
+}
+
+// Topped names the mark of a row that is before the rest.
+func (l Look) Topped() string { return l.pick("已置顶", "Pinned to top") }

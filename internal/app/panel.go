@@ -15,7 +15,21 @@ func (a *app) panelView() {
 	c := ui.Current()
 	a.useTheme(c)
 	c.Root().Style(s.Background(s.Transparent))
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+	a.side.lists++
+	ui.OnCleanup(func() { a.side.lists-- })
+	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background))
+	root.OnHover(func(in bool) {
+		a.side.inside = in
+		if !in {
+			a.retry(&a.side)
+		}
+	})
+	ui.Watch(a.edit.choosing.Get, func(choosing, _ bool) {
+		if !choosing {
+			a.retry(&a.side)
+		}
+	})
+	root.Children(func() {
 		ui.Dynamic(func() {
 			l, data := a.viewLook(c), a.layout.Get()
 			w := l.Words()
@@ -69,7 +83,8 @@ func (a *app) panelView() {
 				trend = 46
 			}
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-				for _, code := range codes {
+				order := func() []string { return a.beside(codes, data.Top, a.by.Get()) }
+				ui.For(order, func(code string) string { return code }, func(code string) {
 					divider()
 					// The row is apart from what moves with the quotes: a click on
 					// a row made anew between press and release is lost.
@@ -80,6 +95,7 @@ func (a *app) panelView() {
 					} else {
 						row.OnClick(func() { a.reveal(code) })
 					}
+					row.OnPress(func(bool) { a.side.touched = a.now() })
 					row.Children(func() {
 						if choosing {
 							tick(in)
@@ -104,7 +120,7 @@ func (a *app) panelView() {
 							})
 						})
 					})
-				}
+				})
 			})
 			divider()
 			ui.Row().Style(across, s.Padding(10, 16)).Children(func() {

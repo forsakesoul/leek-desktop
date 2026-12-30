@@ -85,6 +85,10 @@ type app struct {
 
 	edit     editor
 	sort     sorting // of the main window's list
+	side     sorting // of the small and the floating panel
+	by       *ui.Memo[int]
+	later    func(time.Duration, func())
+	listSeen func() bool // the main window is showing
 	updating updating
 	upd      *ui.Signal[updateView]
 
@@ -139,7 +143,7 @@ type app struct {
 
 func newApp(quotes *quote.Store, data *store.Store) *app {
 	a := &app{
-		quotes: quotes, data: data, edit: newEditor(), sort: newSorting(),
+		quotes: quotes, data: data, edit: newEditor(), sort: newSorting(), side: newSorting(),
 		saved:        ui.NewSignalFunc(data.Clone(), nil),
 		undo:         ui.NewSignal[*undone](nil),
 		prices:       ui.NewSignalFunc(map[string]quote.Quote{}, nil),
@@ -162,10 +166,15 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 	if data.Broken != nil {
 		a.problem.Set(saying(data.Broken))
 	}
+	a.later = func(d time.Duration, fn func()) {
+		time.AfterFunc(d, func() { a.onMain(fn) })
+	}
+	a.by = ui.NewMemo(func() int { return direction(a.saved.Get().Sort) })
 	a.layout = ui.NewMemoFunc(a.unnamed, func(x, y store.Data) bool { return reflect.DeepEqual(x, y) })
 	a.prices.Set(a.latest())
 	a.market.Set(a.indexQuotes())
 	a.onScreen = func() bool { return a.window != nil && !a.hidden }
+	a.listSeen = func() bool { return a.window != nil && a.window.IsVisible() }
 	a.readMinutes()
 	a.readCandles()
 	a.shows = a.chartShown
@@ -186,6 +195,7 @@ func (a *app) look() look.Look { return look.Look{Veiled: !a.data.Plain} }
 func (a *app) unnamed() store.Data {
 	data := a.saved.Get()
 	data.Aliases = nil
+	data.Sort = "" // read through by, or the head is made anew with the window
 	return data
 }
 
@@ -244,10 +254,18 @@ func (a *app) step(by int) {
 	if a.hidden || len(codes) == 0 {
 		return
 	}
+	// With no panel to hold the order it is taken here, but not between one
+	// press of the key and the next.
+	if a.side.lists == 0 && a.now().Sub(a.side.touched) >= resortEvery {
+		a.resortSide()
+	}
+	codes = project(codes, a.side.order.Peek(), a.data.Top, direction(a.data.Sort))
 	i := slices.Index(codes, a.data.MenuBar)
 	if i >= 0 {
 		i = (i + by + len(codes)) % len(codes)
 	}
+	// Before pin, which has the orders looked at again.
+	a.side.touched = a.now()
 	a.named = a.now().Add(nameFor)
 	time.AfterFunc(nameFor, func() { a.onMain(a.retitle) })
 	a.pin(codes[max(0, i)])
@@ -409,6 +427,7 @@ func (a *app) restore() {
 		a.registerShortcuts()
 	}
 	a.update()
+	a.resortAll()
 	a.tick()
 	a.backfill()
 }
@@ -464,6 +483,8 @@ func (a *app) togglePanel() {
 		a.panel.Close()
 		return
 	}
+	a.side.inside = false
+	a.resortSide()
 	a.panel = mygo.NewFlyout(mygo.FlyoutOptions{
 		Tray:      a.tray,
 		Placement: mygo.PlacementBottom,
@@ -476,9 +497,12 @@ func (a *app) togglePanel() {
 		Content:   ui.View(a.panelView),
 	})
 	a.panel.SetContentProtection(!a.data.Unprotected)
-	a.panel.OnClosed(func() {
-		a.panel = nil
-		a.edit.choosing.Set(false)
+	w := a.panel
+	w.OnClosed(func() {
+		if a.panel == w {
+			a.panel, a.side.inside = nil, false
+			a.edit.choosing.Set(false)
+		}
 	})
 	a.fetchSeries()
 }
@@ -508,6 +532,9 @@ func (a *app) open() {
 			a.window, a.sort.inside, a.listOn = nil, false, false
 			a.closeDetail()
 		})
+		// Back from minimised, or from being hidden, by whatever way.
+		a.window.OnShow(func() { a.retry(&a.sort) })
+		a.window.OnRestore(func() { a.retry(&a.sort) })
 		a.edit.period.Set(live)
 		a.resort() // the order stays over a closed window, taken anew
 		a.wantMarket()
@@ -515,6 +542,7 @@ func (a *app) open() {
 		a.window.Restore()
 		a.window.Show()
 		a.window.Focus()
+		a.retry(&a.sort)
 		a.wantMarket()
 	}
 	mygo.App.Focus() // an app without a Dock icon stays behind otherwise

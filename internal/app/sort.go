@@ -18,52 +18,80 @@ const (
 	resortEvery = 10 * time.Second
 )
 
-// sorting orders the main window's list by the change of each row. The order
-// is taken at a moment and held, so that rows do not move under the pointer
-// as quotes arrive. It is not kept.
+// sorting is an order of the codes by their change. It is taken at a moment
+// and held, so that rows do not move under the pointer as quotes arrive. The
+// main window has one, and the small and the floating panel share another.
 type sorting struct {
-	by      *ui.Signal[int]      // 0 is the order by hand
 	order   *ui.Signal[[]string] // as last taken
 	at      time.Time            // when
-	touched time.Time            // the last click or key on the list or ‹ ›
-	lists   int                  // lists on screen
-	inside  bool                 // the pointer is in the list
+	touched time.Time            // the last click or key on the rows, or ‹ ›
+	lists   int                  // views of it on screen
+	inside  bool                 // the pointer is in the main list or the small panel
 	blank   []string             // those without a price when it was
+	pending bool                 // quotes have come that it was not taken of
+	armed   bool                 // a later try is on its way
 }
 
 func newSorting() sorting {
-	return sorting{by: ui.NewSignal(0), order: ui.NewSignalFunc([]string(nil), slices.Equal[[]string])}
+	return sorting{order: ui.NewSignalFunc([]string(nil), slices.Equal[[]string])}
 }
 
-// arrange puts codes as last sorted, any that came since after them.
-func (a *app) arrange(codes []string) []string {
-	if a.sort.by.Get() == 0 {
-		return codes
+// direction is the way Data.Sort says, 0 for the order by hand.
+func direction(way string) int {
+	switch way {
+	case "low":
+		return lowFirst
+	case "hand":
+		return 0
 	}
-	order := a.sort.order.Get()
-	out := make([]string, 0, len(codes))
-	for _, c := range order {
-		if slices.Contains(codes, c) {
-			out = append(out, c)
+	return highFirst
+}
+
+// project puts codes, listed as they are by hand, in the order to show: those
+// of top first, and within both parts as order has them unless by hand, any
+// that came since after them.
+func project(codes, order, top []string, by int) []string {
+	part := func(c string) int {
+		if slices.Contains(top, c) {
+			return 0
 		}
+		return 1
 	}
-	for _, c := range codes {
-		if !slices.Contains(order, c) {
-			out = append(out, c)
+	place := func(c string) int {
+		if i := slices.Index(order, c); i >= 0 {
+			return i
 		}
+		return len(order)
 	}
+	out := slices.Clone(codes)
+	slices.SortStableFunc(out, func(x, y string) int {
+		if n := cmp.Compare(part(x), part(y)); n != 0 || by == 0 {
+			return n
+		}
+		return cmp.Compare(place(x), place(y))
+	})
 	return out
 }
 
-// resort takes the order anew from the figures the rows show. A code with no
+// arrange is project for the main window.
+func (a *app) arrange(codes, top []string, by int) []string {
+	return project(codes, a.sort.order.Get(), top, by)
+}
+
+// beside is project for the small and the floating panel.
+func (a *app) beside(codes, top []string, by int) []string {
+	return project(codes, a.side.order.Get(), top, by)
+}
+
+// take takes the order of s anew from the figures of codes. A code with no
 // price goes last, and equals stay as they were by hand.
-func (a *app) resort() {
-	by := a.sort.by.Peek()
+func (a *app) take(s *sorting, codes []string) {
+	by := direction(a.data.Sort)
 	if by == 0 {
 		return
 	}
 	prices := a.prices.Peek()
-	codes := slices.Clone(shown(a.data.Data, filterOf(a.data.Data, a.edit.filter.Peek())))
+	codes = slices.Clone(codes)
 	slices.SortStableFunc(codes, func(x, y string) int {
 		p, q := prices[x], prices[y]
 		switch {
@@ -76,40 +104,112 @@ func (a *app) resort() {
 		}
 		return by * cmp.Compare(q.Percent, p.Percent)
 	})
-	a.sort.blank = slices.DeleteFunc(slices.Clone(codes), func(c string) bool { return prices[c].Price > 0 })
-	a.sort.order.Set(codes)
-	a.sort.at = a.now()
+	s.blank = slices.DeleteFunc(slices.Clone(codes), func(c string) bool { return prices[c].Price > 0 })
+	s.order.Set(codes)
+	s.at, s.pending = a.now(), false
 }
 
-// settled resorts when nobody can be about to click a row. A code's first
-// price does not wait out the time since the last sort, or one just added
-// would stay at the bottom until the quotes of closed markets come round.
-func (a *app) settled() {
-	s, e, now := &a.sort, &a.edit, a.now()
+// inMain is what the main window's order is taken of.
+func (a *app) inMain() []string {
+	return shown(a.data.Data, filterOf(a.data.Data, a.edit.filter.Peek()))
+}
+
+func (a *app) resort()     { a.take(&a.sort, a.inMain()) }
+func (a *app) resortSide() { a.take(&a.side, a.data.Codes()) }
+
+func (a *app) resortAll() {
+	a.resort()
+	a.resortSide()
+}
+
+// settled has both orders due to be taken anew, as quotes have come, and takes
+// those that nobody can be about to click. It reports whether one was.
+func (a *app) settled() bool {
+	a.sort.pending, a.side.pending = true, true
+	main, side := a.try(&a.sort), a.try(&a.side)
+	return main || side
+}
+
+// retry tries s once more, after something that held it up is gone.
+func (a *app) retry(s *sorting) {
+	if a.try(s) {
+		a.wake()
+	}
+}
+
+// try takes s anew if it is due and nothing is in the way. Out of sight, or in
+// use, it stays due for whatever ends that to call retry. Held up by the time
+// alone, it is tried again when that has passed: while markets are closed the
+// next quotes are minutes away. A code's first price does not wait out the time
+// since the last sort, or one just added would stay at the bottom as long.
+func (a *app) try(s *sorting) bool {
+	if !s.pending || direction(a.data.Sort) == 0 || !a.inSight(s) || a.inUse(s) {
+		return false
+	}
+	until := s.touched.Add(resortEvery)
 	prices := a.prices.Peek()
 	priced := slices.ContainsFunc(s.blank, func(c string) bool { return prices[c].Price > 0 })
-	busy := s.lists == 0 || s.inside || !priced && now.Sub(s.at) < resortEvery || now.Sub(s.touched) < resortEvery
-	for _, open := range []*ui.Signal[bool]{e.asking, e.naming, e.holding, e.importing, e.restoring, e.ruling, e.settings, e.choosing} {
-		busy = busy || open.Peek()
+	if next := s.at.Add(resortEvery); !priced && next.After(until) {
+		until = next
 	}
-	if !busy {
+	if wait := until.Sub(a.now()); wait > 0 {
+		if !s.armed {
+			s.armed = true
+			a.later(wait, func() {
+				s.armed = false
+				a.retry(s)
+			})
+		}
+		return false
+	}
+	if s == &a.sort {
 		a.resort()
+	} else {
+		a.resortSide()
 	}
+	return true
+}
+
+func (a *app) inSight(s *sorting) bool {
+	// Calling up the floating panel alone ends hiding with the main window
+	// still away, so its own window is what tells.
+	return s.lists > 0 && (s != &a.sort || a.listSeen())
+}
+
+// mainDialogs are those that hold up the order of the main window alone,
+// but for choosing, which holds up the panels' too.
+func (a *app) mainDialogs() []*ui.Signal[bool] {
+	e := &a.edit
+	return []*ui.Signal[bool]{e.asking, e.naming, e.holding, e.importing, e.restoring, e.ruling, e.settings, e.choosing}
+}
+
+func (a *app) inUse(s *sorting) bool {
+	if s != &a.sort {
+		return s.inside || a.over.Peek() || a.edit.choosing.Peek()
+	}
+	return s.inside || slices.ContainsFunc(a.mainDialogs(), func(o *ui.Signal[bool]) bool { return o.Peek() })
 }
 
 func (a *app) touch() { a.sort.touched = a.now() }
 
-// sortNext goes on from the order by hand to high first, low first and back.
+// setSort is the one way the order is chosen.
+func (a *app) setSort(way string) {
+	a.data.Sort = way
+	a.persist()
+	a.saved.Set(a.data.Clone())
+	a.resortAll()
+	a.wake()
+}
+
+// sortNext goes on from high first to low first, the order by hand and back.
 func (a *app) sortNext() {
-	next := map[int]int{0: highFirst, highFirst: lowFirst, lowFirst: 0}[a.sort.by.Peek()]
-	a.sort.by.Set(next)
-	a.resort()
+	a.setSort(map[int]string{highFirst: "low", lowFirst: "hand", 0: ""}[direction(a.data.Sort)])
 }
 
 // sortHead is the head of the change column, which sorts by it.
 func (a *app) sortHead(l look.Look) {
 	ui.Dynamic(func() {
-		by := a.sort.by.Get()
+		by := a.by.Get()
 		style := []s.Attr{muted, s.Radius(4), s.Shrink(0), s.Hover(s.TextColor(s.Palette.Text))}
 		if by != 0 {
 			style = append(style, s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
@@ -120,11 +220,20 @@ func (a *app) sortHead(l look.Look) {
 	})
 }
 
-// resortNew takes the order anew if something is listed that it has not
-// placed. A code taken off only drops out.
+// resortNew takes an order anew if something is listed that it has not
+// placed. A code taken off only drops out, so that one added again is new.
 func (a *app) resortNew() {
-	order := a.sort.order.Peek()
-	if slices.ContainsFunc(shown(a.data.Data, filterOf(a.data.Data, a.edit.filter.Peek())), func(c string) bool { return !slices.Contains(order, c) }) {
+	unplaced := func(s *sorting, codes []string) bool {
+		gone := func(c string) bool { return !slices.Contains(codes, c) }
+		s.blank = slices.DeleteFunc(slices.Clone(s.blank), gone)
+		s.order.Set(slices.DeleteFunc(slices.Clone(s.order.Peek()), gone))
+		order := s.order.Peek()
+		return slices.ContainsFunc(codes, func(c string) bool { return !slices.Contains(order, c) })
+	}
+	if unplaced(&a.sort, a.inMain()) {
 		a.resort()
+	}
+	if unplaced(&a.side, a.data.Codes()) {
+		a.resortSide()
 	}
 }

@@ -16,14 +16,14 @@ import (
 func (d Data) Lists() Data {
 	d = d.Clone()
 	return Data{Version: version, Stocks: d.Stocks, FundGroups: d.FundGroups, MenuBar: d.MenuBar,
-		Aliases: d.Aliases, Holdings: d.Holdings, Alerts: Alerts{Rules: d.Alerts.Rules}, Panel: d.Panel}
+		Aliases: d.Aliases, Holdings: d.Holdings, Alerts: Alerts{Rules: d.Alerts.Rules}, Panel: d.Panel, Top: d.Top}
 }
 
 // SetLists puts the lists of from in place of those of d.
 func (d *Data) SetLists(from Data) {
 	from = from.Lists()
 	d.Stocks, d.FundGroups, d.MenuBar = from.Stocks, from.FundGroups, from.MenuBar
-	d.Aliases, d.Holdings, d.Panel = from.Aliases, from.Holdings, from.Panel
+	d.Aliases, d.Holdings, d.Panel, d.Top = from.Aliases, from.Holdings, from.Panel, from.Top
 	d.Alerts.Rules = from.Alerts.Rules
 	d.fixMenuBar()
 }

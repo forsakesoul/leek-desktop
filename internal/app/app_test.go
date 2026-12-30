@@ -52,6 +52,7 @@ func newTestApp(t *testing.T) *app {
 	data.Aliases = map[string]string{"sh600519": "gzmt", "hk00700": "txkg"}
 	a := newApp(quote.New(&http.Client{Transport: answer("")}, false, nil), data)
 	a.onMain = func(func()) {}
+	a.listSeen = func() bool { return true }                     // a tester's window is in sight
 	a.settingsPath = filepath.Join(t.TempDir(), "settings.json") // never the real one
 	at := time.Date(2026, 12, 25, 3, 30, 0, 0, time.UTC)
 	prices, series := map[string]quote.Quote{}, map[string]quote.Series{}
@@ -782,6 +783,7 @@ func TestEditing(t *testing.T) {
 
 func TestReorderingAFilteredView(t *testing.T) {
 	a := newTestApp(t)
+	a.data.Sort = "hand" // only the order by hand is moved
 	stocks := func() []string { return a.data.Stocks }
 	// The mainland ones are first, second and fifth.
 	a.move("a", []int{2}, 0)

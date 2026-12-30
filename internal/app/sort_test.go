@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	byHand = "Sort by change, default order"
+	byHand = "Sort by change, manual order"
 	high   = "Sort by change, high to low"
 	low    = "Sort by change, low to high"
 )
@@ -31,6 +31,7 @@ func ranked(t *testing.T, width float32) (a *app, tt *ui.Tester, pass func(time.
 	for _, c := range a.data.Codes() {
 		a.data.Aliases[c] = "n-" + c
 	}
+	a.data.Sort = "hand" // where these start from, no longer the default
 	a.saved.Set(a.data.Data)
 	// hf_CL has no price; sz000001 and 110022 are level, in that order by hand.
 	changes(a, map[string]float64{"sh600519": 1, "sh000001": -2, "hk00700": 3, "usr_aapl": -1, "sz000001": 0, "nf_IF0": 2, "110022": 0})
@@ -294,7 +295,7 @@ func TestWhatSortsAtOnce(t *testing.T) {
 	}
 }
 
-func TestTheOrderByHandRulesElsewhere(t *testing.T) {
+func TestSortingLeavesTheOrderByHand(t *testing.T) {
 	a, tt, _ := ranked(t, wideW)
 	before := slices.Clone(a.data.PanelCodes())
 	press(t, tt, byHand)
@@ -330,20 +331,19 @@ func TestEqualsStayAsByHand(t *testing.T) {
 		}
 	}
 	changes(a, level)
-	a.sort.by.Set(highFirst)
-	a.resort()
+	a.resort() // high first, as with nothing said
 	wantOrder(t, "equals", a.sort.order.Peek()[:40], want)
 }
 
 // The head is not made anew as a name is written, or the press is lost.
 func TestTheHeadTakesAClickOverAWrittenName(t *testing.T) {
 	a := newTestApp(t)
-	a.data.Plain = true
+	a.data.Plain, a.data.Sort = true, "hand"
 	a.saved.Set(a.data.Clone())
 	a.closeDetail()
 	tt := ui.NewTester(a.mainView, wideW, 800)
 	tt.Frame()
-	head, ok := tt.Find("按涨跌幅排序，默认顺序")
+	head, ok := tt.Find("按涨跌幅排序，手动顺序")
 	if !ok {
 		t.Fatal(tt.Texts())
 	}
@@ -352,7 +352,7 @@ func TestTheHeadTakesAClickOverAWrittenName(t *testing.T) {
 	a.write()
 	tt.Frame()
 	tt.Release(head.Center())
-	if a.sort.by.Peek() != highFirst {
+	if a.data.Sort != "" {
 		t.Fatal("the click was lost")
 	}
 }

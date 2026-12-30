@@ -229,26 +229,63 @@ func shown(data store.Data, filter string) []string {
 
 // move reorders what filter shows, writing it back into the whole order.
 // Across stocks and funds there is no order to write, so that does nothing.
+// Those on top and the rest are moved among themselves: rows and to are of
+// what is on screen, and to past the part of the rows stops at its edge.
 func (a *app) move(filter string, rows []int, to int) {
-	if a.sort.by.Peek() != 0 {
+	if direction(a.data.Sort) != 0 || len(rows) == 0 {
 		return // the rows are not where their order by hand has them
 	}
 	a.change(func(d *store.Data) error {
+		disp := project(shown(*d, filter), nil, d.Top, 0)
+		if to < 0 || to > len(disp) || rows[0] < 0 || rows[0] >= len(disp) {
+			return nil
+		}
+		from, end, part := movable(*d, filter, disp[rows[0]])
+		at := make([]int, len(rows))
+		for n, i := range rows {
+			if at[n] = i - from; at[n] < 0 || at[n] >= len(part) {
+				return nil
+			}
+		}
+		switch {
+		case to < from:
+			to = 0
+		case to > end:
+			to = len(part)
+		case to-from > len(part):
+			return nil // among the funds, which have no order here
+		default:
+			to -= from
+		}
 		if g, ok := group(filter, *d); ok {
-			codes := d.FundGroups[g].Codes
-			d.FundGroups[g].Codes = store.Reorder(codes, codes, rows, to)
-			return nil
+			d.FundGroups[g].Codes = store.Reorder(d.FundGroups[g].Codes, part, at, to)
+		} else {
+			d.Stocks = store.Reorder(d.Stocks, part, at, to)
 		}
-		part := d.Stocks
-		if filter != "all" {
-			part = shown(*d, filter)
-		}
-		if to > len(part) || slices.ContainsFunc(rows, func(i int) bool { return i >= len(part) }) {
-			return nil
-		}
-		d.Stocks = store.Reorder(d.Stocks, part, rows, to)
 		return nil
 	})
+}
+
+// movable is where on screen, by hand, the part of code is, on top or not:
+// from its first row to end, the first of them being those with an order to
+// write, which across stocks and funds are the stocks.
+func movable(d store.Data, filter, code string) (from, end int, part []string) {
+	codes := shown(d, filter)
+	_, grouped := group(filter, d)
+	top := slices.Contains(d.Top, code)
+	for i, c := range project(codes, nil, d.Top, 0) {
+		if slices.Contains(d.Top, c) != top {
+			continue
+		}
+		if end == 0 {
+			from = i
+		}
+		end = i + 1
+		if grouped || slices.Contains(d.Stocks, c) {
+			part = append(part, c)
+		}
+	}
+	return from, end, part
 }
 
 func (a *app) ask(question say, confirm func()) {
@@ -527,6 +564,18 @@ func (a *app) holdingOf(l look.Look, code string) {
 		ui.Row().Children(func() {
 			ui.Button(label).Key("holding").OnClick(a.calm(func() { a.editHolding(code) })).Style(small)
 		})
+	})
+}
+
+// toggleTop puts code before the rest, or back.
+func (a *app) toggleTop(code string) {
+	a.save(func(d *store.Data) error {
+		if i := slices.Index(d.Top, code); i >= 0 {
+			d.Top = slices.Delete(d.Top, i, i+1)
+		} else {
+			d.Top = append(d.Top, code)
+		}
+		return nil
 	})
 }
 
@@ -1199,6 +1248,7 @@ type item struct {
 	Owned  bool // anything is, which gives every row the column
 	Shown  bool // in the panels
 	Marked bool // not all of them are, so say which
+	Top    bool // before the rest
 }
 
 // itemOf is what the row of code shows.
@@ -1206,7 +1256,7 @@ func (a *app) itemOf(l look.Look, code string, shape listShape) item {
 	data := a.saved.Get()
 	picked := data.PanelCodes()
 	in := slices.Contains(picked, code)
-	it := item{Code: code, Row: l.Row(quoteOf(a.prices.Get(), code), data.Aliases[code]), Pinned: code == data.MenuBar, Owned: !shape.noGain && !l.Veiled && len(data.Holdings) > 0, Narrow: shape.tight, Shown: in, Marked: in && len(picked) < len(data.Codes())}
+	it := item{Code: code, Row: l.Row(quoteOf(a.prices.Get(), code), data.Aliases[code]), Pinned: code == data.MenuBar, Owned: !shape.noGain && !l.Veiled && len(data.Holdings) > 0, Narrow: shape.tight, Shown: in, Marked: in && len(picked) < len(data.Codes()), Top: slices.Contains(data.Top, code)}
 	if p := a.series.Get()[code].Prices; len(p) > 0 {
 		it.Points, it.Last = len(p), p[len(p)-1]
 	}
@@ -1262,16 +1312,27 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 	})
 	// The rows are of codes alone, and only what is in them follows the
 	// quotes: a row made anew between press and release loses the click.
-	codes := func() []string { return a.arrange(shown(a.layout.Get(), filter)) }
+	codes := func() []string {
+		data := a.layout.Get()
+		return a.arrange(shown(data, filter), data.Top, a.by.Get())
+	}
 	// A list is made for each order: it starts at its top, and takes a drag
 	// only in the order by hand.
-	ui.DynamicOn(a.sort.by.Get, func(by int) { a.rows(l, filter, shape, codes, by) })
+	ui.DynamicOn(a.by.Get, func(by int) { a.rows(l, filter, shape, codes, by) })
 }
 
 func (a *app) rows(l look.Look, filter string, shape func() listShape, codes func() []string, by int) {
 	w := l.Words()
 	a.sort.lists++
 	ui.OnCleanup(func() { a.sort.lists, a.sort.inside = a.sort.lists-1, false })
+	// Quotes may have come while the list was put away.
+	fresh := true
+	ui.AfterFrame(func() {
+		if fresh {
+			fresh = false
+			a.retry(&a.sort)
+		}
+	})
 	// The arrows move the mark without a click.
 	ui.Watch(a.edit.selected.Get, func(code, _ string) {
 		if code != a.edit.opened.Peek() {
@@ -1281,15 +1342,18 @@ func (a *app) rows(l look.Look, filter string, shape func() listShape, codes fun
 	list := ui.List(codes, func(code string) string { return code }, func(code string, r ui.ListRow) {
 		r.Element().ContextMenu(func(m *ui.Menu) {
 			a.touch()
-			i := slices.Index(shown(a.data.Data, filter), code)
+			i := slices.Index(project(shown(a.data.Data, filter), nil, a.data.Top, 0), code)
+			from, _, part := movable(a.data.Data, filter, code)
+			top, fixed := slices.Contains(a.data.Top, code), !slices.Contains(part, code)
+			m.Item(l.Top(top)).OnClick(func() { a.toggleTop(code) })
 			m.Item(w.Pin).Disabled(code == a.data.MenuBar).OnClick(func() { a.pin(code) })
 			m.Item(w.ShowInPanel).Checked(slices.Contains(a.data.PanelCodes(), code)).OnClick(func() { a.pick(code) })
 			m.Separator()
 			if by != 0 {
-				m.Item(l.ManualOrder()).OnClick(func() { a.sort.by.Set(0) })
+				m.Item(l.ManualOrder()).OnClick(func() { a.setSort("hand") })
 			} else {
-				m.Item(w.MoveUp).Disabled(i <= 0).OnClick(func() { a.move(filter, []int{i}, i-1) })
-				m.Item(w.MoveDown).Disabled(i < 0 || i+1 >= len(shown(a.data.Data, filter))).OnClick(func() { a.move(filter, []int{i}, i+2) })
+				m.Item(w.MoveUp).Disabled(fixed || i <= from).OnClick(func() { a.move(filter, []int{i}, i-1) })
+				m.Item(w.MoveDown).Disabled(fixed || i+1 >= from+len(part)).OnClick(func() { a.move(filter, []int{i}, i+2) })
 			}
 			m.Item(w.Rename).OnClick(func() { a.rename(code) })
 			m.Separator()
@@ -1317,6 +1381,9 @@ func (a *app) rows(l look.Look, filter string, shape func() listShape, codes fun
 				a.columns(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
 						ui.Text(it.Row.Name).Style(oneRow, s.FontWeight(s.Medium))
+						if it.Top {
+							topMark(l.Topped())
+						}
 						if it.Marked {
 							windowMark(w.InPanel)
 						}
@@ -1336,7 +1403,12 @@ func (a *app) rows(l look.Look, filter string, shape func() listShape, codes fun
 			a.edit.selected.Set(a.edit.opened.Peek()) // the drag marked its row
 		})
 	}
-	list.Label(w.List).Style(s.Grow(1), s.MinHeight(0)).OnHover(func(in bool) { a.sort.inside = in })
+	list.Label(w.List).Style(s.Grow(1), s.MinHeight(0)).OnHover(func(in bool) {
+		a.sort.inside = in
+		if !in {
+			a.retry(&a.sort)
+		}
+	})
 }
 
 // filterOf is filter, or "all" once what it names is gone.
@@ -1349,7 +1421,7 @@ func filterOf(data store.Data, filter string) string {
 
 // listed is the codes under the filter chosen.
 func (a *app) listed() []string {
-	return a.arrange(shown(a.data.Data, filterOf(a.data.Data, a.edit.filter.Peek())))
+	return a.arrange(a.inMain(), a.data.Top, direction(a.data.Sort))
 }
 
 // detailCode is what the detail is of: the code opened if the filter lists
@@ -1567,6 +1639,8 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 			ui.Text(func() string { return l.VeiledName(code, a.saved.Get().Aliases[code]) }).Style(muted, s.Padding(6, 0, 0))
 		}
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			top := slices.Contains(data.Top, code)
+			ui.Button(l.Top(top)).Key("top").OnClick(a.calm(func() { a.toggleTop(code) })).Style(small)
 			if code == data.MenuBar {
 				ui.Button(w.Pinned).Key("pin").Disabled(true).Style(small)
 			} else {
@@ -1785,6 +1859,18 @@ func (a *app) mainView() {
 		list    bool
 		indexes string
 	}
+	// A dialog put away, however it was, lets the order be taken.
+	ui.Watch(func() bool {
+		open := false
+		for _, o := range a.mainDialogs() {
+			open = o.Get() || open // all are followed
+		}
+		return open
+	}, func(open, _ bool) {
+		if !open {
+			a.retry(&a.sort)
+		}
+	})
 	ui.Watch(func() sight {
 		return sight{show.Get().list, strings.Join(indexes(a.saved.Get(), e.filter.Get()), ",")}
 	}, func(v, _ sight) {
@@ -1927,7 +2013,8 @@ func (a *app) detailPane(c *ui.Context, l look.Look, filter string, p panes, sid
 				ui.Spacer()
 				iconButton("previous", w.PrevCode, "‹", func() { a.around(-1) })
 				ui.Dynamic(func() {
-					codes := a.arrange(shown(a.saved.Get(), filter))
+					data := a.saved.Get()
+					codes := a.arrange(shown(data, filter), data.Top, a.by.Get())
 					ui.Text(strconv.Itoa(slices.Index(codes, e.opened.Get())+1)+" / "+strconv.Itoa(len(codes))).Style(muted, digits)
 				})
 				iconButton("next", w.NextCode, "›", func() { a.around(1) })
@@ -1953,6 +2040,16 @@ func iconButton(key, label, text string, pick func()) {
 func windowMark(label string) {
 	ui.Box().Label(label).Tooltip(label).Style(s.Width(11), s.Height(9), s.Shrink(0), s.Radius(2), s.BorderWidth(1.2), s.BorderColor(s.Palette.TextMuted)).Draw(func(p *ui.Painter, r ui.Rect) {
 		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 3}, p.Theme().TextMuted, 0)
+	})
+}
+
+// topMark is an arrow up to a line, by the name of a row held on top.
+func topMark(label string) {
+	ui.Box().Label(label).Tooltip(label).Style(s.Width(9), s.Height(10), s.Shrink(0)).Draw(func(p *ui.Painter, r ui.Rect) {
+		color := p.Theme().TextMuted
+		p.Line(r.X+1, r.Y+1, r.X+8, r.Y+1, 1.4, color)
+		p.Line(r.X+4.5, r.Y+3.5, r.X+4.5, r.Y+9.5, 1.4, color)
+		p.StrokePath(new(ui.Path).MoveTo(r.X+1.5, r.Y+6.5).LineTo(r.X+4.5, r.Y+3.5).LineTo(r.X+7.5, r.Y+6.5), 1.4, color)
 	})
 }
 

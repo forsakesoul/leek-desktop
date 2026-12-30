@@ -353,7 +353,9 @@ func (p Plan) Apply(d *store.Data, holdings bool) {
 			delete(d.Alerts.Rules, c)
 		}
 	}
-	d.Panel = slices.DeleteFunc(d.Panel, func(c string) bool { return !slices.Contains(listed, c) })
+	unlisted := func(c string) bool { return !slices.Contains(listed, c) }
+	d.Panel = slices.DeleteFunc(d.Panel, unlisted)
+	d.Top = slices.DeleteFunc(d.Top, unlisted)
 	if slices.Contains(listed, p.MenuBar) {
 		d.MenuBar = p.MenuBar
 	} else if !slices.Contains(listed, d.MenuBar) {

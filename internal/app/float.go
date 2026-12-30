@@ -99,6 +99,7 @@ func (a *app) showFloat() {
 	a.state.X, a.state.Y, a.state.Placed, a.state.Shown = at.X, at.Y, true, true
 	a.over.Set(false)
 	a.hovers++
+	a.resortSide()
 	a.floatTall = at.Height
 	a.float = mygo.NewWindow(mygo.WindowOptions{
 		Title:             look.AppName,
@@ -120,6 +121,7 @@ func (a *app) showFloat() {
 	w.OnClosed(func() {
 		if a.float == w {
 			a.float = nil
+			a.over.Set(false)
 		}
 	})
 	w.OnMove(func() {
@@ -137,6 +139,7 @@ func (a *app) showFloat() {
 func (a *app) closeFloat() {
 	if w := a.float; w != nil {
 		a.float = nil
+		a.over.Set(false)
 		w.Close()
 	}
 }
@@ -249,6 +252,7 @@ func (a *app) hoverFloat(in bool) {
 		if a.float != nil {
 			a.float.SetOpacity(a.opacity())
 		}
+		a.retry(&a.side)
 		return
 	}
 	seq := a.hovers
@@ -312,6 +316,8 @@ func (a *app) floatView() {
 	c := ui.Current()
 	a.useTheme(c)
 	c.Root().Style(s.Background(s.Transparent))
+	a.side.lists++
+	ui.OnCleanup(func() { a.side.lists-- })
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(floatPad, 0), s.Background(s.Palette.Background)).DragWindow().OnHover(a.hoverFloat).Children(func() {
 		ui.Dynamic(func() {
 			data := a.layout.Get()
@@ -324,7 +330,7 @@ func (a *app) floatView() {
 					if len(codes) == 0 {
 						ui.Text(w.Empty).Style(muted, s.Padding(4, 10))
 					}
-					for _, code := range codes {
+					for _, code := range a.beside(codes, data.Top, a.by.Get()) {
 						r := l.Row(quoteOf(prices, code), aliases[code])
 						ui.Row().Style(across, s.Gap(6), s.Height(floatRow), s.Shrink(0), s.Padding(0, 10)).Children(func() {
 							ui.Text(r.Name).Style(oneRow, s.Width(0), s.Grow(1), s.FontSize(12))

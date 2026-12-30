@@ -379,10 +379,12 @@ func TestHidingAllAndBackAsksForTheIndexesAgain(t *testing.T) {
 }
 
 func TestANewIndexNumberKeepsTheClick(t *testing.T) {
-	for _, name := range []string{"sh000001", "按涨跌幅排序，默认顺序"} {
+	for _, name := range []string{"sh000001", "按涨跌幅排序，手动顺序"} {
 		a, _, _ := ticking(t, "sh600519", "sh000001")
 		a.timer.Stop()
 		a.timer = nil
+		a.data.Sort = "hand" // the head says so
+		a.saved.Set(a.data.Clone())
 		priced(a, "sh000001", "hkHSI", "usr_ixic")
 		tt := ui.NewTester(a.mainView, 980, 600)
 		tt.Advance(time.Second)
@@ -396,7 +398,7 @@ func TestANewIndexNumberKeepsTheClick(t *testing.T) {
 		tt.Frame()
 		tt.Release(at)
 		tt.Advance(time.Second)
-		if name == "sh000001" && a.edit.opened.Peek() != name || name != "sh000001" && a.sort.by.Peek() == 0 {
+		if name == "sh000001" && a.edit.opened.Peek() != name || name != "sh000001" && a.data.Sort == "hand" {
 			t.Errorf("the click on %s is lost", name)
 		}
 	}
@@ -438,7 +440,7 @@ func TestANarrowListDropsThePoints(t *testing.T) {
 			}
 			// All three are whole, short of the right edge of the list.
 			list, _ := tt.Find("search")
-			head, _ := tt.Find("涨跌幅")
+			head, _ := tt.Find("↓ 涨跌幅") // sorted unless said otherwise
 			last := map[string]string{"a": "创业板", "all": "纳指"}[c.filter]
 			r, ok := tt.Find(last)
 			change, _ := tt.Find("+10.00%")

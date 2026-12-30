@@ -149,10 +149,14 @@ func (b *Backup) clean(d store.Data) {
 			_ = out.SetAlias(c, alias)
 		}
 	}
-	for _, c := range d.Panel {
-		if slices.Contains(listed, c) && !slices.Contains(out.Panel, c) {
-			out.Panel = append(out.Panel, c)
+	once := func(codes []string) (kept []string) {
+		for _, c := range codes {
+			if slices.Contains(listed, c) && !slices.Contains(kept, c) {
+				kept = append(kept, c)
+			}
 		}
+		return kept
 	}
+	out.Panel, out.Top = once(d.Panel), once(d.Top)
 	out.MenuBar = d.MenuBar // SetLists keeps it on something listed
 }

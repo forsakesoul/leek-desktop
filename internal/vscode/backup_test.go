@@ -3,6 +3,7 @@ package vscode
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,5 +95,20 @@ func TestWhatCannotBeTakenIsSkipped(t *testing.T) {
 	to.SetLists(d)
 	if to.MenuBar != "sh600519" {
 		t.Error("the menu bar is on", to.MenuBar)
+	}
+}
+
+func TestABackupKeepsWhatIsOnTopOnce(t *testing.T) {
+	b, err := ParseBackup([]byte(`{"version":4,"stocks":["sh600519"],"fundGroups":[],"top":["sh600519","sh600519","hk00700"]}`))
+	if err != nil || !slices.Equal(b.Data.Top, []string{"sh600519"}) {
+		t.Errorf("%v %v", b.Data.Top, err)
+	}
+}
+
+func TestAnImportTakesOffTheTopWhatItUnlists(t *testing.T) {
+	d := store.Data{Stocks: []string{"sh600519", "hk00700"}, Top: []string{"sh600519", "hk00700"}}
+	Plan{HasStocks: true, Stocks: []string{"sh600519"}}.Apply(&d, false)
+	if !slices.Equal(d.Top, []string{"sh600519"}) {
+		t.Errorf("%v", d.Top)
 	}
 }

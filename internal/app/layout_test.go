@@ -227,6 +227,9 @@ func TestANarrowWindow(t *testing.T) {
 // opens nothing.
 func TestWhatDoesNotOpenARow(t *testing.T) {
 	a, tt, is := window(t, wideW)
+	a.data.Sort = "hand" // only the order by hand drags
+	a.saved.Set(a.data.Clone())
+	tt.Frame()
 	from, _ := tt.Find("edge/txkg")
 	to, _ := tt.Find("core/gzmt")
 	at := ui.Point{X: from.X + 4, Y: from.Y + from.H/2}

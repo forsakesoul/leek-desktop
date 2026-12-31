@@ -148,6 +148,19 @@ func TestCreateNeverTouchesOneThatIsThere(t *testing.T) {
 	}
 }
 
+func TestADirectoryUnderTheStandardNameIsThereAlready(t *testing.T) {
+	l, root := library(t)
+	taken := filepath.Join(root, "2026-12-25.md")
+	put(t, taken, "kept.txt", "kept")
+	if _, err := l.Create("2026-12-25", "", nil); err != ErrExists {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(taken)
+	if err != nil || len(entries) != 1 || text(t, taken, "kept.txt") != "kept" {
+		t.Fatal(entries, err)
+	}
+}
+
 func TestHeadingsGistsAndFences(t *testing.T) {
 	l, root := library(t)
 	long := strings.Repeat("长", 41)

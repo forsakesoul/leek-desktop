@@ -174,6 +174,10 @@ func (l *Library) Create(day, head string, sections []Section) (string, error) {
 		return "", ErrExists
 	}
 	if err != nil {
+		// Windows does not say "exists" of a directory in the way.
+		if _, serr := os.Lstat(path); serr == nil {
+			return "", ErrExists
+		}
 		return "", ErrAccess
 	}
 	n, err := writeTo(f, []byte(text))

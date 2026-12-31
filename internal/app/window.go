@@ -1060,13 +1060,20 @@ func (a *app) pickImport() {
 	// Dialog.Open waits for the main thread, so it is not called on it.
 	a.picking = true
 	go func() {
-		paths, err := mygo.Dialog.Open(options)
+		paths, err := askOpen(options)
+		refused := len(paths) > 0 && a.protected(paths[0])
 		a.onMain(func() {
 			a.picking = false
 			if err != nil {
 				log.Print(err)
 			}
-			if len(paths) > 0 {
+			switch {
+			case refused:
+				a.edit.plan.Set(nil)
+				a.edit.importNote.Set(look.Look.PathRefused)
+				a.edit.importing.Set(true)
+				a.wake()
+			case len(paths) > 0:
 				a.loadImport(paths[0])
 			}
 		})
@@ -1081,12 +1088,16 @@ func (a *app) exportLogs() {
 	dir, version := a.logDir, mygo.App.Version()
 	go func() {
 		path, err := askSave(options)
-		if err == nil && path != "" {
+		refused := err == nil && a.protected(path)
+		if err == nil && path != "" && !refused {
 			err = logs.Export(path, dir, version)
 		}
 		a.onMain(func() {
 			a.picking = false
 			a.edit.logNote.Set(nil)
+			if refused {
+				a.edit.logNote.Set(look.Look.PathRefused)
+			}
 			if err != nil {
 				log.Print(err)
 				a.edit.logNote.Set(func(l look.Look) string { return l.NotExported(err) })
@@ -1219,6 +1230,7 @@ func (a *app) status(l look.Look, brief bool) {
 }
 
 func nav(key, label string, count int, on bool, pick func()) ui.Element {
+	// -1 is a count not had yet.
 	style := s.Of(across, s.Width(s.Fill), s.Padding(6, 8), s.Radius(6))
 	if on {
 		style = s.Of(style, s.Background(colorSel), s.FontWeight(s.Medium))
@@ -1227,7 +1239,9 @@ func nav(key, label string, count int, on bool, pick func()) ui.Element {
 	b := ui.ButtonBase().Key("nav-" + key).Label(label).Checked(on).Style(style)
 	b.Children(func() {
 		ui.Text(label).Style(s.Grow(1), oneRow)
-		ui.Text(strconv.Itoa(count)).Style(muted, digits)
+		if count >= 0 {
+			ui.Text(strconv.Itoa(count)).Style(muted, digits)
+		}
 	})
 	return b.OnClick(pick)
 }
@@ -1249,7 +1263,20 @@ func (a *app) sidebar(c *ui.Context, l look.Look, data store.Data, filter string
 	}
 	top := max(14, c.TitleBar().Get().Height-6)
 	ui.Column().Style(s.Width(sideWidth), s.Shrink(0), s.Height(s.Fill), s.Padding(top, 10, 10), s.Background(colorSide)).Children(func() {
+		reviewing := a.reviewing()
+		if reviewing {
+			filter = "" // none of the lists is on show
+		}
 		nav("all", w.All, len(data.Codes()), filter == "all", pick("all"))
+		if data.Plain {
+			ui.Dynamic(func() {
+				count := -1
+				if a.reviews.loaded.Get() {
+					count = len(a.reviews.list.Get())
+				}
+				nav("reviews", l.ReviewWords().Title, count, reviewing, a.showReviews)
+			})
+		}
 		heading(w.Stocks)
 		for _, m := range look.Markets {
 			nav(m, l.MarketName(m), len(shown(data, m)), filter == m, pick(m))
@@ -1404,6 +1431,10 @@ func (a *app) rows(l look.Look, filter string, shape func() listShape, codes fun
 			i := slices.Index(project(shown(a.data.Data, filter), nil, a.data.Top, 0), code)
 			from, _, part := movable(a.data.Data, filter, code)
 			top, fixed := slices.Contains(a.data.Top, code), !slices.Contains(part, code)
+			if a.data.Plain {
+				m.Item(l.ReviewWords().Today).OnClick(func() { a.addToday(code) })
+				m.Separator()
+			}
 			m.Item(l.Top(top)).OnClick(func() { a.toggleTop(code) })
 			m.Item(w.Pin).Disabled(code == a.data.MenuBar).OnClick(func() { a.pin(code) })
 			m.Item(w.ShowInPanel).Checked(slices.Contains(a.data.PanelCodes(), code)).OnClick(func() { a.pick(code) })
@@ -1569,6 +1600,7 @@ func (a *app) settle(at int) {
 // the list comes back.
 func (a *app) pickFilter(f string, wide bool) {
 	e := &a.edit
+	a.leaveReviews()
 	e.filter.Set(f)
 	a.resort()
 	e.hover.Set(-1)
@@ -1708,6 +1740,7 @@ func (a *app) detail(l look.Look, filter string, width float32, alone bool) {
 			figures()
 			a.holdingOf(l, code)
 		}
+		a.reviewsOf(l, code)
 		a.rulesOf(l, code)
 		if a.guided(l) {
 			ui.Text(func() string { return l.VeiledName(code, a.saved.Get().Aliases[code]) }).Style(muted, s.Padding(6, 0, 0))
@@ -1946,7 +1979,7 @@ func (a *app) mainView() {
 		}
 	})
 	ui.Watch(func() sight {
-		return sight{show.Get().list, strings.Join(indexes(a.saved.Get(), e.filter.Get()), ",")}
+		return sight{show.Get().list && !a.reviewing(), strings.Join(indexes(a.saved.Get(), e.filter.Get()), ",")}
 	}, func(v, _ sight) {
 		a.listOn = v.list
 		a.wantMarket()
@@ -1963,6 +1996,10 @@ func (a *app) mainView() {
 					a.undoBanner(l)
 					a.dragBanner(l)
 					a.problemBanner(l)
+					if a.reviewing() {
+						a.reviewPage(c, l)
+						return
+					}
 					ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 						ui.DynamicOn(func() bool { return show.Get().list }, func(on bool) {
 							if on {
@@ -1984,6 +2021,7 @@ func (a *app) mainView() {
 			a.dialogs(l)
 			a.importDialog(l)
 			a.restoreDialog(l)
+			a.reviewDialogs(l)
 		})
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyW, func() {

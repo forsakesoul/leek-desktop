@@ -192,3 +192,13 @@ func TestAnExportIsMadeUnderItsOwnName(t *testing.T) {
 		t.Errorf("%q", b)
 	}
 }
+
+// What was said of reviews is this machine's, not the backup's.
+func TestRestoreKeepsWhatWasSaidOfReviews(t *testing.T) {
+	d := defaults()
+	d.ReviewTold = true
+	d.SetLists(defaults())
+	if !d.ReviewTold || d.Lists().ReviewTold {
+		t.Error("kept", d.ReviewTold, "in the lists", d.Lists().ReviewTold)
+	}
+}

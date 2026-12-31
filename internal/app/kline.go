@@ -57,6 +57,9 @@ func (a *app) wantCandles(code string, period int) {
 	}
 	k.code, k.period = code, period
 	k.seq++
+	if a.reviews.day.Peek() != -1 {
+		a.reviews.day.Set(-1)
+	}
 	// A reading of another chart would point elsewhere in this one.
 	if a.edit.hover.Peek() != -1 {
 		a.edit.hover.Set(-1)

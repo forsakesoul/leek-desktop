@@ -16,7 +16,7 @@ func (l Look) DataHeading() string  { return l.pick("数据", "Data") }
 func (l Look) ExportBackup() string { return l.pick("导出备份…", "Back up config…") }
 func (l Look) RestoreEntry() string { return l.pick("恢复备份…", "Restore config…") }
 func (l Look) BackupWarning() string {
-	return l.pick("备份里有自选、持仓和提醒，别发给别人", "Holds everything set up here. Keep the file private.")
+	return l.pick("备份里有自选、持仓和提醒，别发给别人；不含复盘", "Holds everything set up here. Keep the file private.")
 }
 func (l Look) RestoreTitle() string { return l.pick("恢复备份", "Restore config") }
 func (l Look) RestoreNow() string   { return l.pick("恢复", "Restore") }

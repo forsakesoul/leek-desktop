@@ -182,7 +182,7 @@ func (a *app) inSight(s *sorting) bool {
 // but for choosing, which holds up the panels' too.
 func (a *app) mainDialogs() []*ui.Signal[bool] {
 	e := &a.edit
-	return []*ui.Signal[bool]{e.asking, e.naming, e.holding, e.importing, e.restoring, e.ruling, e.settings, e.choosing}
+	return []*ui.Signal[bool]{e.asking, e.naming, e.holding, e.importing, e.restoring, e.ruling, e.settings, e.choosing, a.reviews.open}
 }
 
 func (a *app) inUse(s *sorting) bool {

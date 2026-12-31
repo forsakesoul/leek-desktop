@@ -90,11 +90,15 @@ func (a *app) exportBackup() {
 	a.picking = true
 	go func() {
 		path, err := askSave(options)
-		if err == nil && path != "" {
+		refused := err == nil && a.protected(path)
+		if err == nil && path != "" && !refused {
 			err = store.ExportFile(path, b)
 		}
 		a.onMain(func() {
 			a.picking = false
+			if refused {
+				a.edit.backupNote.Set(look.Look.PathRefused)
+			}
 			if err != nil {
 				log.Print(err)
 				a.edit.backupNote.Set(func(l look.Look) string { return l.NotBackedUp(err) })
@@ -119,12 +123,19 @@ func (a *app) pickBackup() {
 	a.picking = true
 	go func() {
 		paths, err := askOpen(options)
+		refused := len(paths) > 0 && a.protected(paths[0])
 		a.onMain(func() {
 			a.picking = false
 			if err != nil {
 				log.Print(err)
 			}
-			if len(paths) > 0 {
+			switch {
+			case refused:
+				a.edit.backup.Set(nil)
+				a.edit.restoreNote.Set(look.Look.PathRefused)
+				a.edit.restoring.Set(true)
+				a.wake()
+			case len(paths) > 0:
 				a.loadBackup(paths[0])
 			}
 		})

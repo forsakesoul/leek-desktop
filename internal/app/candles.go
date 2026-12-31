@@ -4,6 +4,7 @@ package app
 import (
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -12,6 +13,7 @@ import (
 
 	"leek-desktop/internal/look"
 	"leek-desktop/internal/quote"
+	"leek-desktop/internal/review"
 )
 
 const (
@@ -23,6 +25,7 @@ const (
 	datesHeight  = 18 // of chartHeight, below the plot
 	volumeHeight = 34 // of the plot, at its foot
 	volumeGap    = 8  // between the volume and the candles
+	dotRoom      = 10 // under the volume, for the days with a review
 	labelApart   = 38 // between two months on the axis
 )
 
@@ -140,11 +143,29 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 			most = max(most, c.Volume)
 		}
 	}
+	// The days a review mentions code have a dot under them. Its room is held
+	// whether or not there is one, so that nothing moves as they are read.
+	dotted := period == daily && !l.Veiled && a.layout.Get().Plain
+	var dots map[int]review.Meta
+	if dotted {
+		a.wantReviews()
+		dots = reviewDots(a.reviews.list.Get(), code, shown)
+		// The day last pointed at keeps its line as the pointer leaves for it.
+		ui.Watch(a.edit.hover.Get, func(i, _ int) {
+			if i >= 0 {
+				a.reviews.day.Set(i)
+			}
+		})
+	}
 	// The volume takes the foot of the plot, and the prices what is above.
-	var floor, volumeTop float32
+	const tall = chartHeight - datesHeight
+	var foot, floor, volumeTop float32
+	if dotted {
+		foot = dotRoom / float32(tall)
+		floor = foot
+	}
 	if most > 0 {
-		const plot = chartHeight - datesHeight
-		volumeTop, floor = volumeHeight/float32(plot), (volumeHeight+volumeGap)/float32(plot)
+		volumeTop, floor = foot+volumeHeight/float32(tall), foot+(volumeHeight+volumeGap)/float32(tall)
 	}
 	at := func(v float64) float32 { return floor + (1-floor)*y.At(v) }
 	marks, room := a.marks(l, code, q, period)
@@ -161,7 +182,11 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 		}
 		c := shown[i]
 		move, _ := l.Move(c.Close, before(i))
-		return l.CandleDay(dayOf(c), period == weekly, false) + "  " + l.Figure(c.Close, q.Decimals) + "  " + move
+		text := l.CandleDay(dayOf(c), period == weekly, false) + "  " + l.Figure(c.Close, q.Decimals) + "  " + move
+		if _, reviewed := dots[i]; reviewed {
+			text += l.Reviewed()
+		}
+		return text
 	}
 	// The reading is that under the pointer, or else of the latest.
 	ui.Dynamic(func() {
@@ -213,6 +238,25 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 		})
 	})
 
+	if dotted {
+		ui.Row().Style(across, s.Height(24), s.Shrink(0), s.MinWidth(0)).Children(func() {
+			ui.Dynamic(func() {
+				i := a.reviews.day.Get()
+				if at := a.edit.hover.Get(); at >= 0 {
+					i = at
+				}
+				m, reviewed := dots[i]
+				if !reviewed {
+					return
+				}
+				text := l.DayReview(reviewGist(l, m, code))
+				ui.ButtonBase().Key("day-review").Label(text).OnClick(func() { a.showReview(m.Key) }).
+					Style(s.MinWidth(0), s.Padding(2, 6), s.Margin(0, -6), s.Radius(5), s.Cursor(s.CursorPointer), s.Hover(s.Background(colorSel))).
+					Children(func() { ui.Text(text).Style(oneRow, s.FontSize(11.5), s.TextColor(colorAccent)) })
+			})
+		})
+	}
+
 	values, step := steps(y.Lo, y.Hi)
 	var axes chart.Axes
 	axes.Gap = 6
@@ -225,7 +269,7 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 	}
 	prices := len(axes.Right)
 	if most > 0 {
-		axes.Right = append(axes.Right, chart.Tick{At: volumeTop / 2}) // the volume's number: no label of its own
+		axes.Right = append(axes.Right, chart.Tick{At: (foot + volumeTop) / 2}) // the volume's number: no label of its own
 	}
 	// A month, or a quarter of weeks, each where it begins.
 	group := func(t time.Time) int {
@@ -306,8 +350,8 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 					p.Fill(box, color, 0)
 				}
 				if c.Volume > 0 {
-					from := chart.Y(r, volumeTop*float32(c.Volume/most))
-					p.Fill(ui.Rect{X: x - body/2, Y: from, W: body, H: max(1, r.Y+r.H-from)}, color.Alpha(.7), 0)
+					from := chart.Y(r, foot+(volumeTop-foot)*float32(c.Volume/most))
+					p.Fill(ui.Rect{X: x - body/2, Y: from, W: body, H: max(1, chart.Y(r, foot)-from)}, color.Alpha(.7), 0)
 				}
 			}
 			for n := range averages {
@@ -320,7 +364,25 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 					markLine(p, m, r.X+r.W*(1-recentPart), r.X+r.W, chart.Y(r, at(m.price)))
 				}
 			}
+			for i := range dots {
+				size := float32(6)
+				if i == a.edit.hover.Peek() {
+					size = 8
+				}
+				p.Fill(ui.Rect{X: chart.X(r, xs[i]) - size/2, Y: r.Y + r.H - dotRoom/2 - size/2, W: size, H: size}, t.Accent, size/2)
+			}
 		})
+		if dotted {
+			// A click on a dot itself opens its day.
+			area.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind != ui.PointerRelease || ev.Button != 0 || ev.Y < area.Bounds().H-dotRoom {
+					return
+				}
+				if m, reviewed := dots[a.edit.hover.Peek()]; reviewed {
+					a.showReview(m.Key)
+				}
+			})
+		}
 		chart.Select(area, chart.Selection{Index: a.edit.hover, Xs: func() []float32 { return xs }, Label: l.Words().Chart, Describe: describe})
 		ui.Dynamic(func() {
 			if i := a.edit.hover.Get(); i >= 0 && i < len(shown) {
@@ -333,4 +395,39 @@ func (a *app) candleChart(l look.Look, code string, q quote.Quote, period int, w
 		ui.Text(l.UpTo(dayOf(last))).Style(muted)
 	}
 	markNotes(l, marks, room, period, y.Lo, y.Hi, width)
+}
+
+// reviewDots is the reviews that mention code, by the candle of shown each
+// falls on: a day without one goes on the candle before, and one before the
+// first is not drawn. The latest of a candle stands for it.
+func reviewDots(list []review.Meta, code string, shown []quote.Candle) map[int]review.Meta {
+	out := map[int]review.Meta{}
+	// The list has the latest day first, and of a day the standard name.
+	for _, m := range list {
+		day := strings.ReplaceAll(m.Day, "-", "")
+		if day == "" || !mentions(m, code) || day < shown[0].Day {
+			continue
+		}
+		i := len(shown) - 1
+		for shown[i].Day > day {
+			i--
+		}
+		if _, had := out[i]; !had {
+			out[i] = m
+		}
+	}
+	return out
+}
+
+// reviewGist is what m says of code, or else of the day.
+func reviewGist(l look.Look, m review.Meta, code string) string {
+	for _, st := range m.Stocks {
+		if st.Code == code && st.Gist != "" {
+			return st.Gist
+		}
+	}
+	if m.Gist != "" {
+		return m.Gist
+	}
+	return l.ReviewWords().NoBlank
 }

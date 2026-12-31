@@ -79,7 +79,8 @@ type Data struct {
 	NextKey     string   `json:"nextKey,omitempty"`
 	Tones       string   `json:"tones,omitempty"` // "green" for a rise, "none", or red
 	NoChart     bool     `json:"noChart,omitempty"`
-	NoMarket    bool     `json:"noMarket,omitempty"` // without the indexes above the list
+	NoMarket    bool     `json:"noMarket,omitempty"`   // without the indexes above the list
+	ReviewTold  bool     `json:"reviewTold,omitempty"` // where reviews are kept has been said
 }
 
 const (

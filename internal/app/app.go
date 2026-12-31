@@ -23,6 +23,7 @@ import (
 	"leek-desktop/internal/logs"
 	"leek-desktop/internal/look"
 	"leek-desktop/internal/quote"
+	"leek-desktop/internal/review"
 	"leek-desktop/internal/store"
 	"leek-desktop/internal/vscode"
 )
@@ -124,6 +125,8 @@ type app struct {
 	slot      chan struct{} // one request for a series at a time
 	abbrTried map[string]bool
 
+	reviews reviewsState
+
 	kline klines
 	drawn *ui.Signal[int] // of the candles taken in
 	shows func() bool     // there is a chart to ask for
@@ -167,6 +170,7 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 		drawn:        ui.NewSignal(0),
 		indexAsked:   map[string]time.Time{},
 		fetching:     map[string]bool{}, slot: make(chan struct{}, 1), abbrTried: map[string]bool{},
+		reviews: newReviews(filepath.Join(data.Dir(), "reviews")),
 	}
 	if data.Broken != nil {
 		a.problem.Set(saying(data.Broken))
@@ -536,14 +540,20 @@ func (a *app) open() {
 		})
 		a.window.OnClosed(func() {
 			a.window, a.sort.inside, a.listOn = nil, false, false
+			a.dropReviews()
 			a.closeDetail()
 		})
 		// Back from minimised, or from being hidden, by whatever way.
 		a.window.OnShow(func() { a.retry(&a.sort) })
 		a.window.OnRestore(func() { a.retry(&a.sort) })
+		// They may have been written in the meantime.
+		a.window.OnFocus(a.focused)
 		a.edit.period.Set(live)
 		a.resort() // the order stays over a closed window, taken anew
 		a.wantMarket()
+		if a.reviews.on.Peek() {
+			a.refreshReviews() // closing cut short whatever was being read
+		}
 	} else {
 		a.window.Restore()
 		a.window.Show()
@@ -554,6 +564,13 @@ func (a *app) open() {
 	mygo.App.Focus() // an app without a Dock icon stays behind otherwise
 	a.fetchSeries()
 	a.fetchCandles() // back in sight, it need not wait for the next quotes
+}
+
+// focused is the main window taking the keyboard.
+func (a *app) focused() {
+	if a.reviews.used {
+		a.refreshReviews()
+	}
 }
 
 // reveal opens the window on code, under the filter chosen if it lists it.
@@ -567,6 +584,7 @@ func (a *app) reveal(code string) {
 		a.edit.filter.Set("all")
 		a.resort()
 	}
+	a.leaveReviews()
 	a.openCode(code)
 	a.wake()
 }
@@ -624,6 +642,7 @@ func (a *app) toggleLook() {
 func (a *app) applyLook() {
 	if !a.data.Plain {
 		a.forgetNotices()
+		a.forgetReviews()
 	}
 	// A field filled in while not veiled would stay readable.
 	a.edit.naming.Set(false)
@@ -844,15 +863,20 @@ func (l *launch) ready(a *app, atLogin bool) {
 	}
 }
 
-// dataDir is what -data names, or else a directory of the user's settings.
-func dataDir(args []string) (string, error) {
+// dataNamed is what -data names, "" for none.
+func dataNamed(args []string) string {
 	flags := flag.NewFlagSet("", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	dir := flags.String("data", "", "")
 	// The system may add arguments of its own, which are no concern.
 	_ = flags.Parse(args)
-	if *dir != "" {
-		return *dir, nil
+	return *dir
+}
+
+// dataDir is what -data names, or else a directory of the user's settings.
+func dataDir(args []string) (string, error) {
+	if dir := dataNamed(args); dir != "" {
+		return dir, nil
 	}
 	config, err := os.UserConfigDir()
 	return filepath.Join(config, "pulse"), err
@@ -903,6 +927,13 @@ func Run() {
 		client := &http.Client{Transport: transport}
 		a := newApp(quote.New(client, data.SinaDown(), data.SetSinaDown), data)
 		a.logDir = logDir
+		if root, err := reviewsRoot(os.Args[1:], dir, runtime.GOOS, os.UserCacheDir); err == nil {
+			a.reviews.lib = review.New(root, quote.Valid)
+		} else {
+			// Nowhere to keep them: none is kept beside data that may roam.
+			log.Print("reviews: no local folder")
+			a.reviews.lib = review.New("", quote.Valid)
+		}
 		a.ready()
 		onReady(a)
 		l.ready(a, mygo.App.WasOpenedAtLogin())

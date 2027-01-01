@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -152,6 +153,22 @@ func (c *Client) keys(ctx context.Context, p provider) ([]jwk, error) {
 type tokens struct {
 	RefreshToken string          `json:"refresh_token"`
 	IDToken      json.RawMessage `json:"id_token"`
+	// Given where the user asked to be signed in to the website too. Whatever
+	// it is, the sign-in does not depend on it.
+	WebsiteTicket json.RawMessage `json:"website_ticket"`
+}
+
+var ticket = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+
+// website is where the browser that signed in is sent to sign in to the
+// website, "" for nowhere. The address is made here and the ticket is its
+// fragment, which no server is sent.
+func (c *Client) website(raw json.RawMessage) string {
+	var t string
+	if json.Unmarshal(raw, &t) != nil || !ticket.MatchString(t) {
+		return ""
+	}
+	return c.issuer + "/oidc/website#t=" + t
 }
 
 // token asks the token endpoint. An answer without a refresh token is no

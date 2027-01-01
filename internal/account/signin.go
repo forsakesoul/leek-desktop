@@ -27,6 +27,12 @@ type Pages struct {
 	Pending                    string // not known in time
 }
 
+// result is what to leave the browser that came back with.
+type result struct {
+	page string
+	next string // where to send it instead, "" to stay
+}
+
 // back is what the browser came back with.
 type back struct {
 	code    string // "" unless the sign-in was allowed
@@ -69,9 +75,10 @@ func (c *Client) SignIn(ctx context.Context, open func(address string) error) (s
 	host := listener.Addr().String()
 	state, nonce, verifier := random(), random(), random()
 	answer := make(chan back, 1)
-	page := make(chan string, 1) // what to leave the browser on
+	ended := make(chan result, 1)
+	website := "" // set once a sign-in with a ticket is stored
 	server := &http.Server{
-		Handler:           c.callback(host, state, answer, page),
+		Handler:           c.callback(ctx, host, state, answer, ended),
 		ReadHeaderTimeout: 10 * time.Second,
 		// What it would say holds the address, and so the code.
 		ErrorLog: log.New(io.Discard, "", 0),
@@ -81,11 +88,11 @@ func (c *Client) SignIn(ctx context.Context, open func(address string) error) (s
 	defer func() {
 		switch {
 		case status.State == SignedIn:
-			page <- c.pages.SignedIn
+			ended <- result{c.pages.SignedIn, website}
 		case gaveUp:
-			page <- c.pages.Canceled
+			ended <- result{page: c.pages.Canceled}
 		default:
-			page <- c.pages.Failed
+			ended <- result{page: c.pages.Failed}
 		}
 		// The page still on its way to the browser goes first.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -147,6 +154,7 @@ func (c *Client) SignIn(ctx context.Context, open func(address string) error) (s
 		return failed(NotSaved)
 	}
 	c.retry = time.Time{}
+	website = c.website(t.WebsiteTicket)
 	return c.signedIn(r)
 }
 
@@ -185,8 +193,9 @@ func missed(answer <-chan back, why Failure) (back, Failure, bool) {
 
 // callback takes the browser's return. Any program of this computer can call
 // the port, so what is not that return is turned away and the wait goes on.
-// The first that is one is taken, and answered once page says how it went.
-func (c *Client) callback(host, state string, answer chan<- back, page <-chan string) http.Handler {
+// The first that is one is taken, and answered once ended says how it went.
+// ctx is that of the sign-in.
+func (c *Client) callback(ctx context.Context, host, state string, answer chan<- back, ended <-chan result) http.Handler {
 	var taken atomic.Bool
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -211,17 +220,40 @@ func (c *Client) callback(host, state string, answer chan<- back, page <-chan st
 		case !q.Has("code") && one("error", "access_denied"):
 			came.refused = true
 		}
+		since := time.Now()
 		answer <- came
 		late := time.NewTimer(c.pageWait)
 		defer late.Stop()
 		// Neither leaving nor running late here stops the sign-in.
-		said := c.pages.Pending
+		to := result{page: c.pages.Pending}
 		select {
-		case said = <-page:
+		case to = <-ended:
 		case <-late.C:
 		case <-r.Context().Done():
 			return
 		}
-		_, _ = io.WriteString(w, said)
+		c.leave(ctx, w, r, to, since)
 	})
+}
+
+// leave answers the browser taken at since. Whether to send it on is settled
+// here, by how things stand now: of what is ready at once, the wait above
+// picks any.
+func (c *Client) leave(ctx context.Context, w http.ResponseWriter, r *http.Request, to result, since time.Time) {
+	if to.next != "" {
+		switch {
+		case r.Context().Err() != nil:
+			return
+		case time.Since(since) >= c.pageWait:
+			to.page = c.pages.Pending
+		case ctx.Err() != nil:
+			// Given up on while it was being stored: signed in, and no further.
+		default:
+			// Not http.Redirect, which writes the address into the body too.
+			w.Header().Set("Location", to.next)
+			w.WriteHeader(http.StatusSeeOther)
+			return
+		}
+	}
+	_, _ = io.WriteString(w, to.page)
 }

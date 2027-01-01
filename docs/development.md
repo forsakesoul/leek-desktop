@@ -9,6 +9,22 @@ go vet ./... && go test -race ./...
 
 应用本体在 `internal/app`，根目录的 `main.go` 只调用它。界面上的文字和颜色都来自 `internal/look`，换伪装只改这一层。显示名是 Probelet，文件名仍是 Pulse，原因见[发布](release.md#名字)。
 
+## 账号联调
+
+正式服务还没上线，`internal/app/account.go` 里 `accountIssuer` 为空，正式构建没有账号入口。上线时把这一行改成 `"https://comments.forsakesoul.cc"`。
+
+联调只能用 smoke 构建，认两个环境变量，正式构建不读：
+
+- `LEEK_ISSUER=http://127.0.0.1:<端口>`：本机起的账号服务，其他写法忽略。
+- `LEEK_BROWSER=<程序>`：代替浏览器，登录地址是它唯一的参数。
+
+```sh
+go build -tags smoke -o /tmp/pulse .
+LEEK_ISSUER=http://127.0.0.1:4100 /tmp/pulse -data /tmp/pulse-data
+```
+
+钥匙串是真的，按服务地址分条。试完在应用里点“退出登录”。
+
 ## 打包
 
 对外发布按 [发布](release.md) 走 `scripts/release.sh`，它出三个平台的下载 zip 和更新文件。版本号在 `mygo.json`，包名不带版本号。`LICENSE` 和 `THIRD_PARTY_NOTICES.md` 由 `mygo.json` 的 `resources` 放进包里；依赖有变化时同步后者。

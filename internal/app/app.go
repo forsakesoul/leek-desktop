@@ -126,6 +126,7 @@ type app struct {
 	abbrTried map[string]bool
 
 	reviews reviewsState
+	account accounts
 
 	kline klines
 	drawn *ui.Signal[int] // of the candles taken in
@@ -171,6 +172,7 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 		indexAsked:   map[string]time.Time{},
 		fetching:     map[string]bool{}, slot: make(chan struct{}, 1), abbrTried: map[string]bool{},
 		reviews: newReviews(filepath.Join(data.Dir(), "reviews")),
+		account: newAccounts(),
 	}
 	if data.Broken != nil {
 		a.problem.Set(saying(data.Broken))
@@ -411,6 +413,7 @@ func (a *app) tick() {
 	a.fetchSeries()
 	a.fetchCandles()
 	a.checkDue(time.Now())
+	a.checkAccount(time.Now())
 	a.timer.Reset(d)
 }
 
@@ -643,6 +646,7 @@ func (a *app) applyLook() {
 	if !a.data.Plain {
 		a.forgetNotices()
 		a.forgetReviews()
+		a.cancelSignIn()
 	}
 	// A field filled in while not veiled would stay readable.
 	a.edit.naming.Set(false)
@@ -803,6 +807,7 @@ func (a *app) ready() {
 	a.registerShortcuts()
 	a.update()
 	a.startUpdates()
+	a.startAccount()
 	a.tick()
 	a.backfill()
 }
@@ -812,6 +817,8 @@ func (a *app) quit() {
 	a.flush()
 	a.keepMinutes()
 	a.keepFloat()
+	// Last, as it may wait.
+	a.closeAccount()
 }
 
 // The events that ask for the window, apart so that tests can send them.

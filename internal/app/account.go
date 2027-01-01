@@ -1,0 +1,277 @@
+// The account: what is shown of it, and when internal/account is asked to act.
+// Nothing of it is there until an issuer is set, and nothing of the app hangs
+// on it.
+package app
+
+import (
+	"context"
+	"errors"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"leek-desktop/internal/account"
+	"leek-desktop/internal/look"
+)
+
+// The account service, "" while it is not in service: then there is no entry,
+// the keychain is not read and nothing is asked. The smoke build takes a
+// service of this computer from LEEK_ISSUER.
+var accountIssuer = ""
+
+const (
+	// How long after starting before a renewal.
+	accountFirst = time.Minute
+	// How long quitting waits for what has been sent to be stored.
+	accountQuit = 5 * time.Second
+)
+
+var (
+	// Swapped by tests, which have no browser and no keychain.
+	openBrowser                     = func(address string) error { return mygo.Shell.OpenExternal(address) }
+	accountSecrets  account.Secrets = systemSecrets{}
+	accountStartsAt                 = time.Now
+)
+
+// systemSecrets is the system's store of secrets.
+type systemSecrets struct{}
+
+func (systemSecrets) Get(key string) ([]byte, error) {
+	b, err := mygo.Secrets.Get(key)
+	if errors.Is(err, mygo.ErrSecretNotFound) {
+		return nil, account.ErrNotFound
+	}
+	return b, err
+}
+
+func (systemSecrets) Set(key string, value []byte) error { return mygo.Secrets.Set(key, value) }
+func (systemSecrets) Delete(key string) error            { return mygo.Secrets.Delete(key) }
+
+type accountView struct {
+	Status account.Status
+	Read   bool // the store has been read once
+	// What the user has asked for and not yet had.
+	Waiting, Canceling, Leaving, Retrying bool
+}
+
+type accounts struct {
+	client  *account.Client // nil while there are no accounts
+	view    *ui.Signal[accountView]
+	started time.Time
+	last    int // the action whose answer counts
+	running int // actions yet to answer
+	// quitting is canceled on the way out, and canceled by cancelSignIn.
+	quitting context.Context
+	quit     context.CancelFunc
+	cancel   context.CancelFunc // of the sign-in waited for
+	work     sync.WaitGroup
+	closed   bool
+}
+
+func newAccounts() accounts {
+	return accounts{view: ui.NewSignal(accountView{})}
+}
+
+// startAccount reads how the sign-in stands, if there are accounts at all.
+func (a *app) startAccount() {
+	if accountIssuer == "" {
+		return
+	}
+	client, err := account.New(accountIssuer, accountSecrets, netproxy.Transport(), look.Look{}.AccountReturned())
+	if err != nil {
+		log.Print("account: not an issuer")
+		return
+	}
+	u := &a.account
+	u.client, u.started = client, accountStartsAt()
+	u.quitting, u.quit = context.WithCancel(context.Background())
+	a.runAccount(func(*accountView) {}, func() account.Status { return client.Load() })
+	time.AfterFunc(accountFirst, func() { a.onMain(func() { a.checkAccount(time.Now()) }) })
+}
+
+// runAccount does one thing with the account off the main thread. begin marks
+// what is shown meanwhile. The answer of an action overtaken is dropped.
+func (a *app) runAccount(begin func(*accountView), do func() account.Status) {
+	u := &a.account
+	u.last++
+	u.running++
+	u.work.Add(1)
+	n := u.last
+	v := u.view.Peek()
+	begin(&v)
+	u.view.Set(v)
+	a.wake()
+	go func() {
+		status := do()
+		// Quitting waits for this on the main thread, so before going there.
+		u.work.Done()
+		a.onMain(func() { a.accountDone(n, status) })
+	}()
+}
+
+func (a *app) accountDone(n int, status account.Status) {
+	u := &a.account
+	u.running--
+	if n != u.last || u.closed {
+		return
+	}
+	u.cancel = nil
+	u.view.Set(accountView{Status: status, Read: true})
+	// Fixed words only: nothing an address or an answer held.
+	switch {
+	case status.State == account.Unreadable:
+		log.Print("account: the store cannot be read")
+	case status.State == account.Uncleared:
+		log.Print("account: the store cannot be cleared")
+	case status.Failure != account.NoFailure:
+		log.Print("account: ", look.Look{}.AccountFailure(status.Failure))
+	}
+	a.wake()
+}
+
+// checkAccount renews the sign-in when it is due. It is asked on every tick.
+func (a *app) checkAccount(now time.Time) {
+	u := &a.account
+	if u.client == nil || u.closed || u.running > 0 || now.Sub(u.started) < accountFirst || !u.view.Peek().Status.Due(now) {
+		return
+	}
+	client, ctx := u.client, u.quitting
+	a.runAccount(func(*accountView) {}, func() account.Status { return client.Renew(ctx) })
+}
+
+func (a *app) signIn() {
+	u := &a.account
+	if u.client == nil || u.closed || u.running > 0 || !a.data.Plain {
+		return
+	}
+	ctx, cancel := context.WithCancel(u.quitting)
+	u.cancel = cancel
+	client, open := u.client, a.opener(ctx)
+	a.runAccount(
+		func(v *accountView) { v.Waiting, v.Status.Failure = true, account.NoFailure },
+		func() account.Status {
+			defer cancel()
+			return client.SignIn(ctx, open)
+		})
+}
+
+// opener opens the browser for the sign-in of ctx, on the main thread and only
+// if it is still wanted there: it may have been given up on, veiled or quit
+// since it was asked for.
+func (a *app) opener(ctx context.Context) func(address string) error {
+	return func(address string) error {
+		opened := make(chan error, 1)
+		a.onMain(func() {
+			if ctx.Err() != nil || a.account.closed || !a.data.Plain {
+				opened <- errors.New("no longer wanted")
+				return
+			}
+			opened <- openBrowser(address)
+		})
+		// Quitting may drop what was sent there.
+		select {
+		case err := <-opened:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// cancelSignIn gives up on the browser. The answer still comes: a sign-in
+// that has just been stored stays one.
+func (a *app) cancelSignIn() {
+	u := &a.account
+	if u.cancel == nil {
+		return
+	}
+	u.cancel()
+	u.cancel = nil
+	v := u.view.Peek()
+	v.Canceling = true
+	u.view.Set(v)
+	a.wake()
+}
+
+// signOut may be asked while a renewal is on its way, which it waits behind.
+func (a *app) signOut() {
+	u := &a.account
+	v := u.view.Peek()
+	if u.client == nil || u.closed || v.Waiting || v.Leaving || v.Status.State != account.SignedIn {
+		return
+	}
+	client := u.client
+	a.runAccount(
+		func(v *accountView) { v.Leaving = true },
+		// Quitting does not cancel it: this computer is cleared first.
+		func() account.Status { return client.SignOut(context.Background()) })
+}
+
+// retryAccount reads the store again, clearing it if that is yet to be done.
+func (a *app) retryAccount() {
+	u := &a.account
+	if u.client == nil || u.closed || u.running > 0 {
+		return
+	}
+	client := u.client
+	a.runAccount(func(v *accountView) { v.Retrying = true }, func() account.Status { return client.Load() })
+}
+
+// closeAccount gives up on the browser and waits, a little, for what has been
+// sent to be stored: a refresh token is good once.
+func (a *app) closeAccount() {
+	u := &a.account
+	if u.client == nil || u.closed {
+		return
+	}
+	u.closed = true
+	u.quit()
+	done := make(chan struct{})
+	go func() {
+		u.work.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(accountQuit):
+		log.Print("account: quit before it was done")
+	}
+}
+
+// accountRows are how the sign-in stands and the one thing to do about it.
+func (a *app) accountRows(l look.Look, row func(label, note string, control func())) {
+	ui.Dynamic(func() {
+		v := a.account.view.Get()
+		state := l.AccountState(v.Status.State)
+		switch {
+		case v.Waiting:
+			state = l.AccountWaiting()
+		case !v.Read:
+			state = l.AccountReading()
+		}
+		row(state, l.AccountNote(), func() {
+			button := func(label string, off bool, fn func()) {
+				ui.Button(label).Key("account").Disabled(off).OnClick(fn).Style(small)
+			}
+			switch {
+			case v.Waiting:
+				button(l.CancelSignIn(), v.Canceling, a.cancelSignIn)
+			case !v.Read:
+			case v.Status.State == account.SignedIn:
+				button(l.SignOut(), v.Leaving, a.signOut)
+			case v.Status.State == account.SignedOut:
+				button(l.SignIn(), false, a.signIn)
+			default:
+				button(l.RetryAccount(), v.Retrying, a.retryAccount)
+			}
+		})
+		if failure := l.AccountFailure(v.Status.Failure); failure != "" {
+			ui.Text(failure).Style(muted, s.Shrink(0))
+		}
+	})
+}

@@ -6,6 +6,8 @@
 // automation cannot, SIGUSR2 narrows it and SIGHUP does what the
 // hide shortcut does; Windows has none of these. LEEK_SHOTS=dir pictures
 // the windows and the settings into dir, then quits. LEEK_THEME=light or dark overrides the system's.
+// LEEK_ISSUER=http://127.0.0.1:port has an account service of this computer
+// to sign in to, and LEEK_BROWSER names a program to open its address with.
 // Build with -tags smoke.
 package app
 
@@ -14,13 +16,17 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/plugins/automation"
 	"github.com/egoist/mygo/ui"
 )
+
+var loopbackIssuer = regexp.MustCompile(`^http://127\.0\.0\.1:\d{1,5}$`)
 
 type broken struct {
 	http.RoundTripper
@@ -47,6 +53,21 @@ func (t broken) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func init() {
 	focusable = false
+	// Only a service of this computer, to try the account against.
+	if issuer := os.Getenv("LEEK_ISSUER"); loopbackIssuer.MatchString(issuer) {
+		accountIssuer = issuer
+	}
+	// Stands in for the browser, and is given the address.
+	if program := os.Getenv("LEEK_BROWSER"); program != "" {
+		openBrowser = func(address string) error {
+			cmd := exec.Command(program, address)
+			if err := cmd.Start(); err != nil {
+				return errors.New("no browser")
+			}
+			go cmd.Wait()
+			return nil
+		}
+	}
 	// A rehearsal feeds its own build; no other trial run asks for updates.
 	if os.Getenv("LEEK_UPDATES") == "" {
 		updateFinder = nil

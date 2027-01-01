@@ -84,6 +84,7 @@ type accountService struct {
 	revoked         int
 	hold            chan struct{} // the token answer waits for it
 	holding         chan struct{}
+	browsing        sync.WaitGroup // browsers yet to be answered
 }
 
 func newAccountService(t *testing.T) *accountService {
@@ -133,6 +134,7 @@ func newAccountService(t *testing.T) *accountService {
 		}
 	}))
 	t.Cleanup(f.Close)
+	t.Cleanup(f.browsing.Wait)
 	return f
 }
 
@@ -160,12 +162,17 @@ func (f *accountService) browser(address string) error {
 	f.mu.Lock()
 	f.nonce = q.Get("nonce")
 	f.mu.Unlock()
-	res, err := http.Get(q.Get("redirect_uri") + "?" + url.Values{"code": {"c"}, "state": {q.Get("state")}, "iss": {f.URL}}.Encode())
-	if err != nil {
-		return err
-	}
-	io.Copy(io.Discard, res.Body)
-	return res.Body.Close()
+	back := q.Get("redirect_uri") + "?" + url.Values{"code": {"c"}, "state": {q.Get("state")}, "iss": {f.URL}}.Encode()
+	// On its own, as a browser is: the page comes once the sign-in is done.
+	f.browsing.Add(1)
+	go func() {
+		defer f.browsing.Done()
+		if res, err := http.Get(back); err == nil {
+			io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+		}
+	}()
+	return nil
 }
 
 // withAccounts is a plain app with an account service, and what runs on its
@@ -176,6 +183,7 @@ type withAccounts struct {
 	s      *accountService
 	keys   *keychain
 	posted chan func()
+	fronts int // times the window was brought forward
 }
 
 func accountApp(t *testing.T, s *accountService, keys *keychain) *withAccounts {
@@ -188,6 +196,7 @@ func accountApp(t *testing.T, s *accountService, keys *keychain) *withAccounts {
 	a.saved.Set(a.data.Clone())
 	a.onMain = func(f func()) { a.posted <- f }
 	a.startAccount()
+	a.account.front = func() { a.fronts++ }
 	a.answer()
 	return a
 }
@@ -466,7 +475,7 @@ func TestAStoreNotClearedIsNotSaidToBeSignedOut(t *testing.T) {
 	press(t, tt, "退出登录")
 	a.answer()
 	tt.Advance(time.Second)
-	for _, claim := range []string{"本机已退出，服务器没有确认", "未登录", "已登录"} {
+	for _, claim := range []string{"本机已退出", "服务器没有确认，不影响本机使用", "未登录", "已登录"} {
 		if tt.HasText(claim) {
 			t.Error("shows", claim)
 		}
@@ -478,7 +487,7 @@ func TestAStoreNotClearedIsNotSaidToBeSignedOut(t *testing.T) {
 	press(t, tt, "重试")
 	a.answer()
 	tt.Advance(time.Second)
-	if !tt.HasText("未登录") || !tt.HasText("本机已退出，服务器没有确认") || k.stored() != "" {
+	if !tt.HasText("本机已退出") || !tt.HasText("服务器没有确认，不影响本机使用") || k.stored() != "" {
 		t.Fatal(tt.Texts())
 	}
 }
@@ -506,6 +515,148 @@ func TestNoBrowserIsOpenedForASignInGivenUp(t *testing.T) {
 		open()
 		if opened != 0 || k.stored() != "" {
 			t.Error(name, "opened")
+		}
+	}
+}
+
+// returned is the app with a sign-in whose browser has been opened and whose
+// answer is yet to be taken in.
+func returned(t *testing.T) (*withAccounts, *keychain) {
+	s, k := newAccountService(t), &keychain{held: map[string]string{}}
+	a := accountApp(t, s, k)
+	a.signIn()
+	(<-a.posted)() // the opening of the browser
+	return a, k
+}
+
+func TestSigningInComesBackToTheSettings(t *testing.T) {
+	a, _ := returned(t)
+	a.answer()
+	if a.fronts != 1 || !a.edit.settings.Peek() {
+		t.Fatal(a.fronts, a.edit.settings.Peek())
+	}
+}
+
+func TestComingBackLeavesWhatIsBeingFilledIn(t *testing.T) {
+	// Settings open, and changed without Done.
+	a, _ := returned(t)
+	a.openSettings()
+	a.edit.appearance.Set(0)
+	a.answer()
+	if a.fronts != 1 || !a.edit.settings.Peek() || a.edit.appearance.Peek() != 0 || !a.unapplied() {
+		t.Fatal(a.fronts, a.edit.appearance.Peek())
+	}
+	for name, open := range map[string]func(*app){
+		"asking":    func(a *app) { a.edit.asking.Set(true) },
+		"naming":    func(a *app) { a.edit.naming.Set(true) },
+		"holding":   func(a *app) { a.edit.holding.Set(true) },
+		"ruling":    func(a *app) { a.edit.ruling.Set(true) },
+		"importing": func(a *app) { a.edit.importing.Set(true) },
+		"restoring": func(a *app) { a.edit.restoring.Set(true) },
+		"review":    func(a *app) { a.reviews.open.Set(true) },
+	} {
+		a, _ := returned(t)
+		open(a.app)
+		a.answer()
+		if a.fronts != 1 || a.edit.settings.Peek() {
+			t.Error(name, a.fronts, a.edit.settings.Peek())
+		}
+	}
+}
+
+func TestComingBackShowsNothingMeantToBeOutOfSight(t *testing.T) {
+	for name, set := range map[string]func(*app){
+		"veiled":        func(a *app) { a.data.Plain = false },
+		"all hidden":    func(a *app) { a.hidden = true },
+		"a file dialog": func(a *app) { a.picking = true },
+	} {
+		a, _ := returned(t)
+		set(a.app)
+		a.answer()
+		if a.fronts != 0 || a.edit.settings.Peek() || a.shown().Status.State != account.SignedIn {
+			t.Error(name, a.fronts, a.shown())
+		}
+	}
+}
+
+func TestOnlyASignInWaitedForComesBack(t *testing.T) {
+	// Starting, and a renewal.
+	a, _, _ := due(t)
+	a.checkAccount(time.Now())
+	a.answer()
+	a.retryAccount()
+	a.answer()
+	if a.fronts != 0 || a.shown().Status.State != account.SignedIn {
+		t.Fatal(a.fronts, a.shown())
+	}
+	// Given up on after it had been stored, and before the answer was taken in.
+	b, k := returned(t)
+	done := <-b.posted
+	if k.stored() == "" {
+		t.Fatal("not stored")
+	}
+	b.cancelSignIn()
+	done()
+	if b.fronts != 0 || b.edit.settings.Peek() || b.shown().Status.State != account.SignedIn {
+		t.Fatal(b.fronts, b.shown())
+	}
+}
+
+func TestTheAccountCardAtEachTurn(t *testing.T) {
+	status := func(s account.State, f account.Failure) accountView {
+		return accountView{Read: true, Status: account.Status{State: s, Failure: f}}
+	}
+	with := func(v accountView, set func(*accountView)) accountView {
+		set(&v)
+		return v
+	}
+	waiting := accountView{Read: true, Waiting: true}
+	in, unreadable, uncleared := status(account.SignedIn, 0), status(account.Unreadable, 0), status(account.Uncleared, 0)
+	keeper := "请确认凭据管理器可以使用"
+	if look.Mac {
+		keeper = "请确认系统钥匙串可以使用"
+	}
+	again := "本机数据不受影响"
+	a := accountApp(t, newAccountService(t), &keychain{held: map[string]string{}})
+	tt := settings(a.app)
+	for _, x := range []struct {
+		view                accountView
+		title, note, button string
+		off                 bool
+	}{
+		{accountView{}, "正在读取…", "", "", false},
+		{waiting, "正在等浏览器", "请在浏览器里选择账号并确认", "取消", false},
+		{with(waiting, func(v *accountView) { v.Canceling = true }), "正在等浏览器", "请在浏览器里选择账号并确认", "取消", true},
+		{status(account.SignedOut, 0), "未登录", "可用 GitHub、Google 或 Apple 登录", "登录", false},
+		{status(account.SignedOut, account.NotCompleted), "没有完成登录", "可能已取消或超时，可以再试一次", "登录", false},
+		{status(account.SignedOut, account.Unreachable), "没连上账号服务器", "请检查网络，稍后再试", "登录", false},
+		{status(account.SignedOut, account.NotSaved), "登录信息存不进本机", "没有登录，可以再试一次", "登录", false},
+		{status(account.SignedOut, account.Expired), "登录已过期", again, "重新登录", false},
+		{status(account.SignedOut, account.SignInAgain), "需要重新登录", again, "重新登录", false},
+		{status(account.SignedOut, account.Unconfirmed), "本机已退出", "服务器没有确认，不影响本机使用", "登录", false},
+		{in, "已登录", "会自动保持，不用每次登录", "退出登录", false},
+		{status(account.SignedIn, account.Unreachable), "已登录", "会自动保持，不用每次登录", "退出登录", false},
+		{with(in, func(v *accountView) { v.Leaving = true }), "已登录", "会自动保持，不用每次登录", "退出登录", true},
+		{unreadable, "读不到本机的登录信息", keeper, "重试", false},
+		{with(unreadable, func(v *accountView) { v.Retrying = true }), "读不到本机的登录信息", keeper, "重试", true},
+		{uncleared, "本机的登录信息没清掉", "请再试一次", "重试", false},
+		{with(uncleared, func(v *accountView) { v.Retrying = true }), "本机的登录信息没清掉", "请再试一次", "重试", true},
+	} {
+		a.account.view.Set(x.view)
+		tt.Advance(time.Second)
+		if !tt.HasText(x.title) || x.note != "" && !tt.HasText(x.note) || !tt.HasText("登录可选。持仓、交易记录和复盘只留在本机。") {
+			t.Error(x.title, x.note, tt.Texts())
+		}
+		for _, label := range []string{"登录", "重新登录", "取消登录", "退出登录", "重试"} {
+			if _, ok := tt.AccessByRole(ui.RoleButton, label); ok && label != x.button {
+				t.Error(x.title, "offers", label)
+			}
+		}
+		if x.button == "" {
+			continue
+		}
+		if n, ok := tt.AccessByRole(ui.RoleButton, x.button); !ok || n.Disabled != x.off {
+			t.Error(x.title, x.button, ok, n.Disabled)
 		}
 	}
 }

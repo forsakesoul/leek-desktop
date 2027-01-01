@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -28,6 +29,9 @@ type store struct {
 	held                      map[string][]byte
 	gets                      int
 	getErr, setErr, deleteErr error
+	sets                      int
+	// When given, Set says it is there and waits to be let go.
+	setting, letGo chan struct{}
 }
 
 func (s *store) Get(key string) ([]byte, error) {
@@ -44,7 +48,12 @@ func (s *store) Get(key string) ([]byte, error) {
 }
 
 func (s *store) Set(key string, value []byte) error {
+	if s.setting != nil {
+		s.setting <- struct{}{}
+		<-s.letGo
+	}
 	s.mu.Lock()
+	s.sets++
 	defer s.mu.Unlock()
 	if s.setErr != nil {
 		return s.setErr
@@ -204,12 +213,14 @@ func (s *service) count() (posts int, revoked []string) {
 func client(t *testing.T, s *service) (*Client, *store) {
 	t.Helper()
 	m := &store{held: map[string][]byte{}}
-	c, err := New(s.URL, m, http.DefaultTransport, "back to the app")
+	c, err := New(s.URL, m, http.DefaultTransport, testPages)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c, m
 }
+
+var testPages = Pages{SignedIn: "in", Canceled: "canceled", Failed: "failed", Pending: "pending"}
 
 // comeBack is the browser's return to the app with what change leaves.
 func comeBack(t *testing.T, s *service, address string, change func(q url.Values, req *http.Request)) (int, string) {
@@ -238,14 +249,47 @@ func comeBack(t *testing.T, s *service, address string, change func(q url.Values
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(res.Body)
-	if res.StatusCode == 200 && (res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("Referrer-Policy") != "no-referrer") {
-		t.Error("the page may be kept")
+	for name, want := range map[string]string{
+		"Content-Type": "text/html; charset=utf-8",
+		"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; " +
+			"base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+		"X-Content-Type-Options": "nosniff",
+		"Cache-Control":          "no-store",
+		"Referrer-Policy":        "no-referrer",
+	} {
+		if got := res.Header.Get(name); got != want {
+			t.Error(name, got)
+		}
+	}
+	if !res.Close {
+		t.Error("the connection is kept")
 	}
 	return res.StatusCode, string(body)
 }
 
-func browser(t *testing.T, s *service) func(string) error {
+// shown is what a browser was answered.
+type shown struct {
+	status int
+	page   string
+}
+
+// returning is a browser that comes back once, with what change leaves, and
+// hands what it is shown to the test: SignIn may return before it has read it.
+func returning(t *testing.T, s *service, change func(url.Values, *http.Request)) (func(string) error, <-chan shown) {
+	got := make(chan shown, 1)
 	return func(address string) error {
+		status, page := comeBack(t, s, address, change)
+		got <- shown{status, page}
+		return nil
+	}, got
+}
+
+func browser(t *testing.T, s *service) func(string) error {
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	return func(address string) error {
+		wg.Add(1)
+		defer wg.Done()
 		comeBack(t, s, address, nil)
 		return nil
 	}
@@ -280,14 +324,14 @@ func held(t *testing.T, c *Client, m *store) record {
 
 func TestOnlyAnHTTPSOriginOrAPortOfThisComputerIsAnIssuer(t *testing.T) {
 	for _, ok := range []string{"https://comments.forsakesoul.cc", "https://a.example:8443", "http://127.0.0.1:1", "http://127.0.0.1:65535"} {
-		if _, err := New(ok, &store{}, nil, ""); err != nil {
+		if _, err := New(ok, &store{}, nil, testPages); err != nil {
 			t.Error("refused", ok)
 		}
 	}
 	for _, no := range []string{"", "http://comments.forsakesoul.cc", "https://a.example/", "https://a.example/x", "https://u@a.example",
 		"https://a.example?x", "https://a.example#x", "http://localhost:1", "http://127.0.0.1", "http://127.0.0.1:0",
 		"http://127.0.0.1:65536", "http://127.0.0.1:1/", "ftp://a.example", "https://"} {
-		if _, err := New(no, &store{}, nil, ""); err == nil {
+		if _, err := New(no, &store{}, nil, testPages); err == nil {
 			t.Error("took", no)
 		}
 	}
@@ -319,7 +363,9 @@ func TestSigningInKeepsOnlyWhatRenewingNeeds(t *testing.T) {
 func TestStrayCallbacksAreTurnedAwayAndTheWaitGoesOn(t *testing.T) {
 	s := newService(t)
 	c, _ := client(t, s)
+	done := make(chan struct{})
 	got := c.SignIn(context.Background(), func(address string) error {
+		defer close(done)
 		for name, change := range map[string]func(url.Values, *http.Request){
 			"state":   func(q url.Values, _ *http.Request) { q.Set("state", "other") },
 			"iss":     func(q url.Values, _ *http.Request) { q.Set("iss", "https://other.example") },
@@ -334,34 +380,208 @@ func TestStrayCallbacksAreTurnedAwayAndTheWaitGoesOn(t *testing.T) {
 				t.Error(name, status)
 			}
 		}
-		if status, page := comeBack(t, s, address, nil); status != 200 || page != "back to the app" {
+		if status, page := comeBack(t, s, address, nil); status != 200 || page != "in" {
 			t.Error(status, page)
 		}
 		return nil
 	})
+	<-done
 	if got.State != SignedIn {
 		t.Fatal(got)
 	}
 }
 
-func TestARefusalEndsTheSignIn(t *testing.T) {
+// Only a refusal is a sign-in given up on; anything else that brings no one
+// code has failed. Neither asks for tokens.
+func TestAReturnWithoutOneCodeAsksForNoTokens(t *testing.T) {
 	s := newService(t)
-	for name, change := range map[string]func(url.Values, *http.Request){
-		"refused":   func(q url.Values, _ *http.Request) { q.Del("code"); q.Set("error", "access_denied") },
-		"no code":   func(q url.Values, _ *http.Request) { q.Del("code") },
-		"two codes": func(q url.Values, _ *http.Request) { q.Add("code", "other") },
+	refuse := func(q url.Values) { q.Del("code"); q.Set("error", "access_denied") }
+	for name, x := range map[string]struct {
+		change func(url.Values)
+		page   string
+	}{
+		"refused":          {refuse, "canceled"},
+		"refused, twice":   {func(q url.Values) { refuse(q); q.Add("error", "access_denied") }, "failed"},
+		"refused and code": {func(q url.Values) { q.Set("error", "access_denied") }, "failed"},
+		"empty code too":   {func(q url.Values) { refuse(q); q.Set("code", "") }, "failed"},
+		"another error":    {func(q url.Values) { q.Del("code"); q.Set("error", "server_error") }, "failed"},
+		"no code":          {func(q url.Values) { q.Del("code") }, "failed"},
+		"empty code":       {func(q url.Values) { q.Set("code", "") }, "failed"},
+		"two codes":        {func(q url.Values) { q.Add("code", "other") }, "failed"},
+		"code and error":   {func(q url.Values) { q.Add("error", "server_error") }, "failed"},
 	} {
 		c, m := client(t, s)
-		got := c.SignIn(context.Background(), func(address string) error { comeBack(t, s, address, change); return nil })
+		open, pages := returning(t, s, func(q url.Values, _ *http.Request) { x.change(q) })
+		got := c.SignIn(context.Background(), open)
 		if got.State != SignedOut || got.Failure != NotCompleted || len(m.held) != 0 {
 			t.Error(name, got)
+		}
+		if page := <-pages; page != (shown{200, x.page}) {
+			t.Error(name, page)
 		}
 	}
 	if posts, _ := s.count(); posts != 0 {
 		t.Fatal("asked for tokens")
 	}
+}
+
+// holdTokens has the token endpoint wait until release is called.
+func holdTokens(s *service) (held <-chan struct{}, release func()) {
+	hold, h := make(chan struct{}), make(chan struct{}, 4)
+	s.set(func() { s.hold, s.held = hold, h })
+	return h, sync.OnceFunc(func() { close(hold) })
+}
+
+// signingIn is SignIn with open, on its own.
+func signingIn(c *Client, ctx context.Context, open func(string) error) <-chan Status {
+	done := make(chan Status, 1)
+	go func() { done <- c.SignIn(ctx, open) }()
+	return done
+}
+
+func TestOnlyTheFirstReturnIsTaken(t *testing.T) {
+	s := newService(t)
+	c, m := client(t, s)
+	held, release := holdTokens(s)
+	defer release()
+	address := make(chan string, 1)
+	done := signingIn(c, context.Background(), func(a string) error { address <- a; return nil })
+	at := <-address
+	open, pages := returning(t, s, nil)
+	go open(at)
+	<-held // the first has been taken off its channel
+	if status, _ := comeBack(t, s, at, nil); status != 400 {
+		t.Error("a second return:", status)
+	}
+	release()
+	if got, page := <-done, <-pages; got.State != SignedIn || page != (shown{200, "in"}) {
+		t.Fatal(got, page)
+	}
+	if posts, _ := s.count(); posts != 1 || m.sets != 1 {
+		t.Fatal(posts, m.sets)
+	}
+}
+
+func TestThePageSaysHowItWent(t *testing.T) {
+	for name, x := range map[string]struct {
+		spoil func(*service, *store)
+		state State
+		why   Failure
+		page  string
+	}{
+		"in":        {func(*service, *store) {}, SignedIn, NoFailure, "in"},
+		"signature": {func(s *service, _ *store) { s.sign = newKey(t) }, SignedOut, NotCompleted, "failed"},
+		"no tokens": {func(s *service, _ *store) { s.status["/token"] = 500 }, SignedOut, NotCompleted, "failed"},
+		"not saved": {func(_ *service, m *store) { m.setErr = errors.New("locked") }, SignedOut, NotSaved, "failed"},
+	} {
+		s := newService(t)
+		c, m := client(t, s)
+		x.spoil(s, m)
+		open, pages := returning(t, s, nil)
+		got := c.SignIn(context.Background(), open)
+		if page := <-pages; got.State != x.state || got.Failure != x.why || page != (shown{200, x.page}) {
+			t.Error(name, got, page)
+		}
+	}
+}
+
+func TestGivingUpBeforeAndWhileStoring(t *testing.T) {
+	// Before: nothing is kept, what was issued is revoked.
+	s := newService(t)
+	c, m := client(t, s)
+	held, release := holdTokens(s)
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	open, pages := returning(t, s, nil)
+	done := signingIn(c, ctx, open)
+	<-held
+	cancel()
+	release()
+	if got, page := <-done, <-pages; got.State != SignedOut || got.Failure != NoFailure || page != (shown{200, "canceled"}) {
+		t.Fatal(got, page)
+	}
+	if _, revoked := s.count(); len(revoked) != 1 || m.sets != 0 {
+		t.Fatal(revoked, m.sets)
+	}
+
+	// While the store is taking it: once taken it is a sign-in, on both sides.
+	s = newService(t)
+	c, m = client(t, s)
+	m.setting, m.letGo = make(chan struct{}), make(chan struct{})
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	open, pages = returning(t, s, nil)
+	done = signingIn(c, ctx, open)
+	<-m.setting
+	cancel()
+	close(m.letGo)
+	if got, page := <-done, <-pages; got.State != SignedIn || got.Failure != NoFailure || page != (shown{200, "in"}) {
+		t.Fatal(got, page)
+	}
+	if _, revoked := s.count(); len(revoked) != 0 || len(m.held) != 1 {
+		t.Fatal(revoked)
+	}
+}
+
+func TestABrowserThatLeavesStillSignsIn(t *testing.T) {
+	s := newService(t)
+	c, m := client(t, s)
+	held, release := holdTokens(s)
+	defer release()
+	left := make(chan struct{})
+	ctx, leave := context.WithCancel(context.Background())
+	done := signingIn(c, context.Background(), func(address string) error {
+		defer close(left)
+		u, err := url.Parse(address)
+		if err != nil {
+			return err
+		}
+		q := u.Query()
+		s.set(func() { s.nonce = q.Get("nonce") })
+		back := url.Values{"code": {"code"}, "state": {q.Get("state")}, "iss": {s.URL}}
+		req, err := http.NewRequestWithContext(ctx, "GET", q.Get("redirect_uri")+"?"+back.Encode(), nil)
+		if err != nil {
+			return err
+		}
+		if res, err := http.DefaultClient.Do(req); err == nil {
+			res.Body.Close()
+			t.Error("answered before it was known")
+		}
+		return nil
+	})
+	<-held
+	leave()
+	<-left
+	release()
+	if got := <-done; got.State != SignedIn || len(m.held) != 1 {
+		t.Fatal(got)
+	}
+}
+
+func TestABrowserIsNotKeptWaiting(t *testing.T) {
+	s := newService(t)
+	c, m := client(t, s)
+	c.pageWait = 10 * time.Millisecond
+	held, release := holdTokens(s)
+	defer release()
+	open, pages := returning(t, s, nil)
+	done := signingIn(c, context.Background(), open)
+	<-held
+	if page := <-pages; page != (shown{200, "pending"}) {
+		t.Fatal(page)
+	}
+	release()
+	if got := <-done; got.State != SignedIn || len(m.held) != 1 {
+		t.Fatal(got)
+	}
+}
+
+func TestNoReturnEndsInTime(t *testing.T) {
+	s := newService(t)
 	c, _ := client(t, s)
-	if got := c.SignIn(context.Background(), func(string) error { return errors.New("no browser") }); got.Failure != NotCompleted {
+	c.signInWait = 10 * time.Millisecond
+	got := c.SignIn(context.Background(), func(string) error { return nil })
+	if got.State != SignedOut || got.Failure != NotCompleted {
 		t.Fatal(got)
 	}
 }
@@ -775,7 +995,7 @@ func TestAnOldRecordReadBackAfterARestart(t *testing.T) {
 		}
 		c.SignOut(context.Background())
 		m.deleteErr, m.setErr = nil, nil
-		next, err := New(s.URL, m, http.DefaultTransport, "")
+		next, err := New(s.URL, m, http.DefaultTransport, testPages)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -897,5 +1117,109 @@ func TestARecordThatIsNotJSONIsSignedOut(t *testing.T) {
 		if got := c.SignIn(context.Background(), browser(t, s)); got.State != SignedIn || held(t, c, m).RefreshToken == "" {
 			t.Error(junk, got)
 		}
+	}
+}
+
+// givenUpOnReturn is a context given up on once the browser has come back, and
+// noticed only where it is asked about: which of the two came first is fixed.
+type givenUpOnReturn struct {
+	context.Context
+	back atomic.Bool
+}
+
+func (c *givenUpOnReturn) Err() error {
+	if c.back.Load() {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestARefusalTakenIsHowTheSignInEnded(t *testing.T) {
+	refuse := func(q url.Values) { q.Del("code"); q.Set("error", "access_denied") }
+	for name, x := range map[string]struct {
+		change func(url.Values)
+		giveUp bool
+		why    Failure
+	}{
+		"refused":                   {refuse, false, NotCompleted},
+		"refused, then given up on": {refuse, true, NotCompleted},
+		"allowed, then given up on": {func(url.Values) {}, true, NoFailure},
+		"failed, then given up on":  {func(q url.Values) { q.Del("code") }, true, NoFailure},
+	} {
+		s := newService(t)
+		c, m := client(t, s)
+		ctx := &givenUpOnReturn{Context: context.Background()}
+		open, pages := returning(t, s, func(q url.Values, _ *http.Request) {
+			x.change(q)
+			ctx.back.Store(x.giveUp)
+		})
+		got := c.SignIn(ctx, open)
+		if got.State != SignedOut || got.Failure != x.why || len(m.held) != 0 {
+			t.Error(name, got)
+		}
+		if page := <-pages; page != (shown{200, "canceled"}) {
+			t.Error(name, page)
+		}
+		if posts, _ := s.count(); posts != 0 {
+			t.Error(name, "asked for tokens")
+		}
+	}
+}
+
+func TestABrowserThatCannotBeOpenedEndsAtOnce(t *testing.T) {
+	s := newService(t)
+	c, _ := client(t, s)
+	// The wait for a return is left at its fifteen minutes.
+	done := signingIn(c, context.Background(), func(string) error { return errors.New("no browser") })
+	select {
+	case got := <-done:
+		if got.State != SignedOut || got.Failure != NotCompleted {
+			t.Fatal(got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("waited for a browser that was not opened")
+	}
+}
+
+func TestHoweverTheWaitEndsARefusalThereIsKept(t *testing.T) {
+	refusal, code := back{refused: true}, back{code: "c"}
+	holding := func(came ...back) chan back {
+		answer := make(chan back, 1)
+		for _, b := range came {
+			answer <- b
+		}
+		return answer
+	}
+	for name, x := range map[string]struct {
+		there []back
+		why   Failure
+		came  back
+		ok    bool
+	}{
+		"refusal, given up": {[]back{refusal}, NoFailure, refusal, true},
+		"refusal, ran late": {[]back{refusal}, NotCompleted, refusal, true},
+		"code, given up":    {[]back{code}, NoFailure, back{}, false},
+		"other, ran late":   {[]back{{}}, NotCompleted, back{}, false},
+		"nothing, given up": {nil, NoFailure, back{}, false},
+		"nothing, ran late": {nil, NotCompleted, back{}, false},
+	} {
+		came, why, ok := missed(holding(x.there...), x.why)
+		if came != x.came || ok != x.ok || !ok && why != x.why {
+			t.Error(name, came, why, ok)
+		}
+	}
+
+	// Both ready at once: whichever is picked, the refusal is what ended it.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	late, failed := make(chan time.Time, 1), make(chan error, 1)
+	late <- time.Time{}
+	failed <- errors.New("no browser")
+	if came, _, ok := awaitReturn(ctx, failed, holding(refusal), late); came != refusal || !ok {
+		t.Error(came, ok)
+	}
+	// Given up with no return: over at once.
+	if _, why, ok := awaitReturn(ctx, nil, holding(), nil); why != NoFailure || ok {
+		t.Error(why, ok)
 	}
 }

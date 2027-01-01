@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,20 +20,36 @@ func random() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+// Pages are what the browser is left on when it comes back, by how the sign-in
+// went.
+type Pages struct {
+	SignedIn, Canceled, Failed string
+	Pending                    string // not known in time
+}
+
+// back is what the browser came back with.
+type back struct {
+	code    string // "" unless the sign-in was allowed
+	refused bool   // it was not, and that is all that was said
+}
+
 // SignIn has open take the user to the service in a browser, and waits for the
-// browser to come back to this computer. Canceling ctx gives up: nothing is
-// kept, and what the service has issued by then is revoked. open runs on a
+// browser to come back to this computer. Canceling ctx gives up: before the
+// store has been written to, nothing is kept and what the service has issued
+// is revoked. A refusal already taken stands all the same. open runs on a
 // goroutine of its own, which ctx does not wait for.
-func (c *Client) SignIn(ctx context.Context, open func(address string) error) Status {
+func (c *Client) SignIn(ctx context.Context, open func(address string) error) (status Status) {
 	c.mu.Lock()
 	uncleared := c.uncleared
 	c.mu.Unlock()
 	if uncleared {
 		return c.stuck()
 	}
+	// Set by a return for a sign-in given up on rather than failed.
+	gaveUp := false
 	failed := func(f Failure) Status {
 		if ctx.Err() != nil {
-			f = NoFailure // given up on, which is no failure
+			f, gaveUp = NoFailure, true // which is no failure
 		}
 		return Status{State: SignedOut, Failure: f}
 	}
@@ -51,15 +68,25 @@ func (c *Client) SignIn(ctx context.Context, open func(address string) error) St
 	}
 	host := listener.Addr().String()
 	state, nonce, verifier := random(), random(), random()
-	answer := make(chan string, 1) // the code, "" for none
+	answer := make(chan back, 1)
+	page := make(chan string, 1) // what to leave the browser on
 	server := &http.Server{
-		Handler:           c.callback(host, state, answer),
+		Handler:           c.callback(host, state, answer, page),
 		ReadHeaderTimeout: 10 * time.Second,
 		// What it would say holds the address, and so the code.
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
 	go server.Serve(listener)
+	// Runs with the lock let go, whichever way this returns.
 	defer func() {
+		switch {
+		case status.State == SignedIn:
+			page <- c.pages.SignedIn
+		case gaveUp:
+			page <- c.pages.Canceled
+		default:
+			page <- c.pages.Failed
+		}
 		// The page still on its way to the browser goes first.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -78,26 +105,18 @@ func (c *Client) SignIn(ctx context.Context, open func(address string) error) St
 	opened := make(chan error, 1)
 	go func() { opened <- open(address) }()
 
-	timeout := time.NewTimer(signInWait)
+	timeout := time.NewTimer(c.signInWait)
 	defer timeout.Stop()
-	var code string
-wait:
-	for {
-		select {
-		case err := <-opened:
-			if err != nil {
-				return failed(NotCompleted)
-			}
-			opened = nil
-		case code = <-answer:
-			break wait
-		case <-timeout.C:
-			return failed(NotCompleted)
-		case <-ctx.Done():
-			return failed(NoFailure)
-		}
+	came, why, ok := awaitReturn(ctx, opened, answer, timeout.C)
+	if !ok {
+		return failed(why)
 	}
-	if code == "" || ctx.Err() != nil {
+	// Said at the service, so a failure here however ctx stands by now.
+	if came.refused {
+		gaveUp = true
+		return Status{State: SignedOut, Failure: NotCompleted}
+	}
+	if came.code == "" || ctx.Err() != nil {
 		return failed(NotCompleted)
 	}
 
@@ -105,7 +124,7 @@ wait:
 	// when canceled, so that they can be revoked.
 	sent := context.WithoutCancel(ctx)
 	t, err := c.token(sent, p, url.Values{
-		"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect}, "code_verifier": {verifier},
+		"grant_type": {"authorization_code"}, "code": {came.code}, "redirect_uri": {redirect}, "code_verifier": {verifier},
 	})
 	if err != nil {
 		return failed(NotCompleted)
@@ -131,32 +150,78 @@ wait:
 	return c.signedIn(r)
 }
 
+// awaitReturn waits for the browser. ok is whether came is to be acted on,
+// and why the wait ended where it is not.
+func awaitReturn(ctx context.Context, opened <-chan error, answer <-chan back, late <-chan time.Time) (came back, why Failure, ok bool) {
+	for {
+		select {
+		case err := <-opened:
+			if err != nil {
+				return missed(answer, NotCompleted)
+			}
+			opened = nil
+		case came = <-answer:
+			return came, NoFailure, true
+		case <-late:
+			return missed(answer, NotCompleted)
+		case <-ctx.Done():
+			return missed(answer, NoFailure)
+		}
+	}
+}
+
+// missed ends a wait that something other than the browser ended: as why says,
+// unless a refusal is there by then. A code that is there is left unused.
+func missed(answer <-chan back, why Failure) (back, Failure, bool) {
+	select {
+	case came := <-answer:
+		if came.refused {
+			return came, NoFailure, true
+		}
+	default:
+	}
+	return back{}, why, false
+}
+
 // callback takes the browser's return. Any program of this computer can call
 // the port, so what is not that return is turned away and the wait goes on.
-func (c *Client) callback(host, state string, answer chan<- string) http.Handler {
+// The first that is one is taken, and answered once page says how it went.
+func (c *Client) callback(host, state string, answer chan<- back, page <-chan string) http.Handler {
+	var taken atomic.Bool
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Type", "text/plain; charset=utf-8")
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "+
+			"base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Connection", "close")
 		q, err := url.ParseQuery(r.URL.RawQuery)
 		one := func(name, want string) bool { return len(q[name]) == 1 && q[name][0] == want }
 		if err != nil || r.Method != http.MethodGet || r.Host != host || r.URL.Path != "/callback" ||
-			!one("state", state) || !one("iss", c.issuer) {
+			!one("state", state) || !one("iss", c.issuer) || !taken.CompareAndSwap(false, true) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		code := ""
-		if !q.Has("error") && len(q["code"]) == 1 {
-			code = q["code"][0]
+		var came back
+		switch {
+		case len(q["code"]) == 1 && !q.Has("error"):
+			came.code = q["code"][0]
+		case !q.Has("code") && one("error", "access_denied"):
+			came.refused = true
 		}
+		answer <- came
+		late := time.NewTimer(c.pageWait)
+		defer late.Stop()
+		// Neither leaving nor running late here stops the sign-in.
+		said := c.pages.Pending
 		select {
-		case answer <- code:
-			// Whether it worked is not yet known, and is not claimed.
-			_, _ = io.WriteString(w, c.page)
-		default:
-			w.WriteHeader(http.StatusBadRequest)
+		case said = <-page:
+		case <-late.C:
+		case <-r.Context().Done():
+			return
 		}
+		_, _ = io.WriteString(w, said)
 	})
 }

@@ -71,6 +71,7 @@ type accounts struct {
 	cancel   context.CancelFunc // of the sign-in waited for
 	work     sync.WaitGroup
 	closed   bool
+	front    func() // brings the main window forward
 }
 
 func newAccounts() accounts {
@@ -82,13 +83,13 @@ func (a *app) startAccount() {
 	if accountIssuer == "" {
 		return
 	}
-	client, err := account.New(accountIssuer, accountSecrets, netproxy.Transport(), look.Look{}.AccountReturned())
+	client, err := account.New(accountIssuer, accountSecrets, netproxy.Transport(), look.Look{}.CallbackPages())
 	if err != nil {
 		log.Print("account: not an issuer")
 		return
 	}
 	u := &a.account
-	u.client, u.started = client, accountStartsAt()
+	u.client, u.started, u.front = client, accountStartsAt(), a.open
 	u.quitting, u.quit = context.WithCancel(context.Background())
 	a.runAccount(func(*accountView) {}, func() account.Status { return client.Load() })
 	time.AfterFunc(accountFirst, func() { a.onMain(func() { a.checkAccount(time.Now()) }) })
@@ -121,6 +122,10 @@ func (a *app) accountDone(n int, status account.Status) {
 		return
 	}
 	u.cancel = nil
+	// Only a sign-in the user is waiting for brings the app back: not what was
+	// given up on and stored all the same.
+	was := u.view.Peek()
+	back := was.Waiting && !was.Canceling && status.State == account.SignedIn && status.Failure == account.NoFailure
 	u.view.Set(accountView{Status: status, Read: true})
 	// Fixed words only: nothing an address or an answer held.
 	switch {
@@ -131,7 +136,26 @@ func (a *app) accountDone(n int, status account.Status) {
 	case status.Failure != account.NoFailure:
 		log.Print("account: ", look.Look{}.AccountFailure(status.Failure))
 	}
+	if back {
+		a.comeBack()
+	}
 	a.wake()
+}
+
+// comeBack brings the app forward from the browser, on the settings that say
+// it is signed in. Where that would show what is out of sight on purpose, or
+// get in the way of a file being chosen, nothing is done, now or later.
+func (a *app) comeBack() {
+	if !a.data.Plain || a.hidden || a.picking {
+		return
+	}
+	a.account.front()
+	e := &a.edit
+	// Settings already open hold what Done has yet to take, and another dialog
+	// what is being filled in: either is left as it is.
+	if !e.settings.Peek() && !a.busy() && !e.restoring.Peek() && !a.reviews.open.Peek() {
+		a.openSettings()
+	}
 }
 
 // checkAccount renews the sign-in when it is due. It is asked on every tick.
@@ -243,35 +267,62 @@ func (a *app) closeAccount() {
 	}
 }
 
-// accountRows are how the sign-in stands and the one thing to do about it.
-func (a *app) accountRows(l look.Look, row func(label, note string, control func())) {
+// personIcon stands for the account.
+var personIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="8.5" r="3.7"/><path d="M4.8 19.5c.9-3.7 3.7-5.5 7.2-5.5s6.3 1.8 7.2 5.5"/></svg>`))
+
+// signedInColor is the green of the theme, whichever way rises are colored.
+// With colors off it has none, and the dot takes the ink's.
+func signedInColor(tone string) s.Color {
+	if tone == "green" {
+		return colorUp
+	}
+	return colorDown
+}
+
+// accountCard is how the sign-in stands and the one thing to do about it.
+func (a *app) accountCard(l look.Look) {
 	ui.Dynamic(func() {
 		v := a.account.view.Get()
-		state := l.AccountState(v.Status.State)
-		switch {
-		case v.Waiting:
-			state = l.AccountWaiting()
-		case !v.Read:
-			state = l.AccountReading()
-		}
-		row(state, l.AccountNote(), func() {
-			button := func(label string, off bool, fn func()) {
-				ui.Button(label).Key("account").Disabled(off).OnClick(fn).Style(small)
+		card := l.AccountCard(v.Status, v.Read, v.Waiting)
+		ui.Row().Style(across, s.Gap(11), s.Shrink(0), s.Padding(12), s.Radius(9),
+			s.Background(colorSide), s.BorderWidth(1), s.BorderColor(colorLine)).Children(func() {
+			ui.Row().Style(s.Width(32), s.Height(32), s.Shrink(0), s.Radius(16), s.Background(colorSel),
+				s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Icon(personIcon).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.TextMuted))
+			})
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					if card.SignedIn {
+						ui.Box().Key("account-dot").Style(s.Width(7), s.Height(7), s.Shrink(0), s.Radius(4),
+							s.Background(signedInColor(a.saved.Get().Tones)))
+					}
+					ui.Text(card.Title).Style(s.FontWeight(s.Medium))
+				})
+				if card.Note != "" {
+					ui.Text(card.Note).Style(muted)
+				}
+			})
+			if card.Button == "" {
+				return
 			}
+			var off bool
+			var press func()
 			switch {
 			case v.Waiting:
-				button(l.CancelSignIn(), v.Canceling, a.cancelSignIn)
-			case !v.Read:
+				off, press = v.Canceling, a.cancelSignIn
 			case v.Status.State == account.SignedIn:
-				button(l.SignOut(), v.Leaving, a.signOut)
+				off, press = v.Leaving, a.signOut
 			case v.Status.State == account.SignedOut:
-				button(l.SignIn(), false, a.signIn)
+				press = a.signIn
 			default:
-				button(l.RetryAccount(), v.Retrying, a.retryAccount)
+				off, press = v.Retrying, a.retryAccount
 			}
+			button := ui.Button[string]
+			if card.Primary {
+				button = ui.PrimaryButton[string]
+			}
+			button(card.Button).Key("account").Disabled(off).OnClick(press).Style(small)
 		})
-		if failure := l.AccountFailure(v.Status.Failure); failure != "" {
-			ui.Text(failure).Style(muted, s.Shrink(0))
-		}
 	})
+	ui.Text(l.AccountNote()).Style(muted, s.Shrink(0))
 }

@@ -26,6 +26,8 @@ const (
 	// No token outlives this, so no wait need be longer.
 	longestWait = 90 * 24 * time.Hour
 	signInWait  = 15 * time.Minute
+	// How long a browser that has come back waits to be told how it went.
+	pageWait = 25 * time.Second
 	// For revoking what is not to be kept, which nothing may cancel.
 	revokeWait = 5 * time.Second
 )
@@ -94,7 +96,9 @@ type Client struct {
 	secrets Secrets
 	http    *http.Client
 	now     func() time.Time
-	page    string // what the browser is told on coming back
+	pages   Pages
+	// How long SignIn waits for the browser, and the browser for SignIn.
+	signInWait, pageWait time.Duration
 
 	mu    sync.Mutex
 	retry time.Time
@@ -107,14 +111,15 @@ type Client struct {
 var loopback = regexp.MustCompile(`^http://127\.0\.0\.1:([1-9]\d{0,4})$`)
 
 // New is a client of issuer, which must be an https origin, or a port of
-// 127.0.0.1 for trying. transport carries the requests; page is the line the
-// browser shows once it has come back.
-func New(issuer string, secrets Secrets, transport http.RoundTripper, page string) (*Client, error) {
+// 127.0.0.1 for trying. transport carries the requests; pages are what the
+// browser is shown once it has come back.
+func New(issuer string, secrets Secrets, transport http.RoundTripper, pages Pages) (*Client, error) {
 	if !validIssuer(issuer) {
 		return nil, errors.New("account: not an issuer")
 	}
 	return &Client{
-		issuer: issuer, key: "account " + issuer, secrets: secrets, now: time.Now, page: page,
+		issuer: issuer, key: "account " + issuer, secrets: secrets, now: time.Now, pages: pages,
+		signInWait: signInWait, pageWait: pageWait,
 		http: &http.Client{
 			Transport: transport,
 			Timeout:   10 * time.Second,

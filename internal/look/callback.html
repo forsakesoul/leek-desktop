@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{title}}</title>
+<style>
+:root{--paper:#f0f2f1;--sheet:#fff;--ink:#202936;--muted:#515c69;--rule:#dce1e3;--compass:#b04434;--dot:#b9af9e99;--shade:#313c4b1c;--hl:#f2c2309c;--ok:#39754f}
+@media (prefers-color-scheme:dark){:root{--paper:#111d30;--sheet:#18263b;--ink:#eee5d1;--muted:#c0c7d3;--rule:#45556d;--compass:#ff9685;--dot:#8ca1bc45;--shade:#04091677;--hl:#e5bf5066;--ok:#7fc79b}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:52px 24px 44px;color:var(--ink);font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:radial-gradient(circle,var(--dot) 1.3px,transparent 1.7px) 0 0/24px 24px var(--paper)}
+main{position:relative;width:min(100%,424px);background:var(--sheet);border:1px solid var(--rule);border-radius:16px;padding:30px 32px 24px;box-shadow:0 5px 17px var(--shade)}
+.pin{position:absolute;top:-28px;left:22%;width:2px;height:28px;background:#9aa4ab}
+.pin.p2{left:auto;right:22%}
+.pin:before{content:"";position:absolute;left:-4px;top:-6px;width:10px;height:10px;border-radius:50%;background:#dfe4e6;border:1px solid #7f8a92}
+.route{display:flex;align-items:center;margin-bottom:20px}
+.route img{width:56px;height:56px;margin:-4px;flex:none}
+.line{width:120px;height:40px;margin:0 10px;min-width:0}
+.compass{width:46px;height:46px;flex:none}
+.r{fill:none;stroke:var(--compass);stroke-width:2;stroke-linecap:round}
+.dash{stroke-dasharray:5 6}
+.ok{fill:var(--ok);stroke:var(--sheet);stroke-width:3}
+.tick{fill:none;stroke:var(--sheet);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.x{stroke:var(--compass);stroke-width:2.6;stroke-linecap:round}
+h1{margin:0;font-size:22px;line-height:1.4;letter-spacing:-.01em;text-wrap:balance}
+em{font-style:normal;background:linear-gradient(transparent 68%,var(--hl) 68% 92%,transparent 92%)}
+p{margin:6px 0 0;color:var(--muted)}
+.tip{font-size:13.5px;margin-top:14px}
+@media (max-width:600px){main{padding:26px 20px 20px}}
+</style>
+</head>
+<body>
+<main>
+<i class="pin"></i><i class="pin p2"></i>
+<div class="route">
+<img src="data:image/png;base64,{{icon}}" alt="">
+<svg class="line" viewBox="0 0 120 40" aria-hidden="true">{{line}}</svg>
+<svg class="compass" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="19" fill="#fbf6e8" stroke="#1d2a44" stroke-width="2"/><path d="M22 1v7m0 28v7M1 22h7m28 0h7" stroke="#1d2a44" stroke-width="2"/><path d="M33 7 17 19l10 6z" fill="#c8372d"/><path d="M11 37l16-12-10-6Z" fill="#1d2a44"/><circle cx="22" cy="22" r="2" fill="#fbf6e8"/></svg>
+</div>
+<h1>{{heading}}</h1>
+<p>{{body}}</p>
+{{tip}}
+</main>
+</body>
+</html>

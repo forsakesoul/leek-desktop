@@ -919,6 +919,10 @@ func (a *app) settingsDialog(l look.Look) {
 						control()
 					})
 				}
+				if a.account.client != nil && a.guided(l) {
+					heading(l.AccountHeading())
+					a.accountCard(l)
+				}
 				heading(w.LookSection)
 				row(w.View, "", func() { ui.Segmented(e.appearance, w.Veiled, w.Real).Label(w.View) })
 				row(w.ColorMode, "", func() {
@@ -984,10 +988,6 @@ func (a *app) settingsDialog(l look.Look) {
 					}
 				})
 				row(l.AlertRules(), "", func() { ui.Switch(e.alerting, "").Label(l.AlertRules()) })
-				if a.account.client != nil && a.guided(l) {
-					heading(l.AccountHeading())
-					a.accountRows(l, row)
-				}
 				heading(l.DataHeading())
 				ui.Row().Style(s.Gap(8)).Children(func() {
 					ui.Button(l.ExportBackup()).Key("export-backup").OnClick(a.exportBackup).Style(small)

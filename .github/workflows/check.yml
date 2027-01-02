@@ -23,7 +23,46 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go vet -tags smoke ./...
-      - run: go test -race ./...
+      - name: Test every package but the syncer
+        shell: bash
+        run: |
+          syncer=$(go list -race ./internal/syncer)
+          all=$(go list -race ./...)
+          rest=$(grep -vxF "$syncer" <<< "$all")
+          go test -race $rest
+      # In one process the syncer's tests outlast the ten minutes a test binary is
+      # given on Windows, so they run as four. Three share the interleaved tests,
+      # the last of them taking every such name the other two do not; the fourth
+      # takes all the rest.
+      - name: Run the syncer tests side by side
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          dir=$(mktemp -d)
+          bin="$dir/syncer.test$(go env GOEXE)"
+          go test -race -c -o "$bin" ./internal/syncer
+          cd internal/syncer
+          one='TestInterleavedBoth|TestInterleavedEndOfConsent|TestInterleavedStart'
+          two='TestInterleavedSettled|TestInterleavedApply|TestInterleavedSending'
+          shard() {
+            local code=0
+            SECONDS=0
+            "$bin" -test.paniconexit0 -test.timeout=10m "$@" || code=$?
+            echo "took ${SECONDS}s"
+            return "$code"
+          }
+          shard -test.run "^($one)\$" > "$dir/1.log" 2>&1 & pids[1]=$!
+          shard -test.run "^($two)\$" > "$dir/2.log" 2>&1 & pids[2]=$!
+          shard -test.run '^TestInterleaved' -test.skip "^($one|$two)\$" > "$dir/3.log" 2>&1 & pids[3]=$!
+          shard -test.skip '^TestInterleaved' > "$dir/4.log" 2>&1 & pids[4]=$!
+          failed=0
+          for i in 1 2 3 4; do
+            result=passed
+            wait "${pids[$i]}" || { result=FAILED; failed=1; }
+            echo "== shard $i $result"
+            cat "$dir/$i.log"
+          done
+          exit "$failed"
       - name: Start the Windows build and picture it
         if: runner.os == 'Windows' && !cancelled()
         shell: bash

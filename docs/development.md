@@ -42,7 +42,7 @@ go tool mygo build -platform windows/amd64 -skip-installer -o build/windows
 
 ## 自动检查
 
-`.github/workflows/check.yml` 在 macOS 和 Windows 上跑 `go vet` 和 `go test -race`，并在 Windows 上启动冒烟版，用 `.github/shots.sh` 截主窗口、小面板、浮窗和设置页，作为 artifact `windows-screenshots` 上传。
+`.github/workflows/check.yml` 在 macOS 和 Windows 上跑 `go vet` 和 `go test -race`（`internal/syncer` 的测试分四个进程同时跑，`TestInterleaved*` 占三个、其余一个，否则 Windows 上会超过单个测试程序的 10 分钟上限；本机直接 `go test -race ./...` 即可），并在 Windows 上启动冒烟版，用 `.github/shots.sh` 截主窗口、小面板、浮窗和设置页，作为 artifact `windows-screenshots` 上传。
 
 ## 自动化驱动
 

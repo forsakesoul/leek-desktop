@@ -17,6 +17,7 @@ import (
 
 	"leek-desktop/internal/account"
 	"leek-desktop/internal/look"
+	"leek-desktop/internal/syncer"
 )
 
 // The account service, "" while it is not in service: then there is no entry,
@@ -57,6 +58,9 @@ type accountView struct {
 	Read   bool // the store has been read once
 	// What the user has asked for and not yet had.
 	Waiting, Canceling, Leaving, Retrying bool
+	// Asked is that the failure in Status is of leave to sync the user asked
+	// for, and not of a renewal.
+	Asked bool
 }
 
 type accounts struct {
@@ -91,6 +95,7 @@ func (a *app) startAccount() {
 	u := &a.account
 	u.client, u.started, u.front = client, accountStartsAt(), a.open
 	u.quitting, u.quit = context.WithCancel(context.Background())
+	a.startSync(client)
 	a.runAccount(func(*accountView) {}, func() account.Status { return client.Load() })
 	time.AfterFunc(accountFirst, func() { a.onMain(func() { a.checkAccount(time.Now()) }) })
 }
@@ -101,24 +106,33 @@ func (a *app) runAccount(begin func(*accountView), do func() account.Status) {
 	u := &a.account
 	u.last++
 	u.running++
-	u.work.Add(1)
 	n := u.last
 	v := u.view.Peek()
 	begin(&v)
 	u.view.Set(v)
 	a.wake()
-	go func() {
-		status := do()
-		// Quitting waits for this on the main thread, so before going there.
-		u.work.Done()
-		a.onMain(func() { a.accountDone(n, status) })
-	}()
+	start := func() {
+		u.work.Add(1)
+		go func() {
+			status := do()
+			// Quitting waits for this on the main thread, so before going there.
+			u.work.Done()
+			a.onMain(func() { a.accountDone(n, status) })
+		}()
+	}
+	// A request of the sync's may be renewing the sign-in: one at a time.
+	if y := &a.sync; y.cancel != nil {
+		y.queued = append(y.queued, queuedAction{start, v.Leaving})
+		return
+	}
+	start()
 }
 
 func (a *app) accountDone(n int, status account.Status) {
 	u := &a.account
 	u.running--
 	if n != u.last || u.closed {
+		a.syncSoon()
 		return
 	}
 	u.cancel = nil
@@ -126,7 +140,7 @@ func (a *app) accountDone(n int, status account.Status) {
 	// given up on and stored all the same.
 	was := u.view.Peek()
 	back := was.Waiting && !was.Canceling && status.State == account.SignedIn && status.Failure == account.NoFailure
-	u.view.Set(accountView{Status: status, Read: true})
+	u.view.Set(accountView{Status: status, Read: true, Asked: n == a.sync.leaveAction})
 	// Fixed words only: nothing an address or an answer held.
 	switch {
 	case status.State == account.Unreadable:
@@ -136,6 +150,8 @@ func (a *app) accountDone(n int, status account.Status) {
 	case status.Failure != account.NoFailure:
 		log.Print("account: ", look.Look{}.AccountFailure(status.Failure))
 	}
+	a.syncAnswered(n, status)
+	a.syncSignedIn(n, status)
 	if back {
 		a.comeBack()
 	}
@@ -161,14 +177,25 @@ func (a *app) comeBack() {
 // checkAccount renews the sign-in when it is due. It is asked on every tick.
 func (a *app) checkAccount(now time.Time) {
 	u := &a.account
-	if u.client == nil || u.closed || u.running > 0 || now.Sub(u.started) < accountFirst || !u.view.Peek().Status.Due(now) {
+	if u.client == nil || u.closed || u.running > 0 || a.sync.cancel != nil || now.Sub(u.started) < accountFirst || !u.view.Peek().Status.Due(now) {
 		return
 	}
 	client, ctx := u.client, u.quitting
 	a.runAccount(func(*accountView) {}, func() account.Status { return client.Renew(ctx) })
 }
 
-func (a *app) signIn() {
+func (a *app) signIn() { a.signInBy((*account.Client).SignIn) }
+
+// signInToSync is signIn asking leave to keep the watchlist as well.
+func (a *app) signInToSync() {
+	was := a.account.last
+	a.signInBy((*account.Client).SignInToSync)
+	if a.account.last != was {
+		a.sync.leaveAction = a.account.last
+	}
+}
+
+func (a *app) signInBy(how func(*account.Client, context.Context, func(string) error) account.Status) {
 	u := &a.account
 	if u.client == nil || u.closed || u.running > 0 || !a.data.Plain {
 		return
@@ -180,7 +207,7 @@ func (a *app) signIn() {
 		func(v *accountView) { v.Waiting, v.Status.Failure = true, account.NoFailure },
 		func() account.Status {
 			defer cancel()
-			return client.SignIn(ctx, open)
+			return how(client, ctx, open)
 		})
 }
 
@@ -214,6 +241,7 @@ func (a *app) cancelSignIn() {
 	if u.cancel == nil {
 		return
 	}
+	a.dropWish()
 	u.cancel()
 	u.cancel = nil
 	v := u.view.Peek()
@@ -230,6 +258,13 @@ func (a *app) signOut() {
 		return
 	}
 	client := u.client
+	// The engine first, and the request under way is no use to anyone now.
+	a.voidSync()
+	a.dropWish()
+	a.engine(func(e *syncer.Engine) { e.SignOut() })
+	if cancel := a.sync.cancel; cancel != nil {
+		cancel()
+	}
 	a.runAccount(
 		func(v *accountView) { v.Leaving = true },
 		// Quitting does not cancel it: this computer is cleared first.
@@ -255,6 +290,13 @@ func (a *app) closeAccount() {
 	}
 	u.closed = true
 	u.quit()
+	// A sign-out still waiting its turn is made now; nothing else is.
+	for _, q := range a.sync.queued {
+		if q.out {
+			q.start()
+		}
+	}
+	a.sync.queued = nil
 	done := make(chan struct{})
 	go func() {
 		u.work.Wait()
@@ -283,7 +325,8 @@ func signedInColor(tone string) s.Color {
 func (a *app) accountCard(l look.Look) {
 	ui.Dynamic(func() {
 		v := a.account.view.Get()
-		card := l.AccountCard(v.Status, v.Read, v.Waiting)
+		sync := a.sync.view.Get()
+		card := l.SyncCard(v.Status, v.Read, v.Waiting, v.Asked, sync.Status, a.now())
 		ui.Row().Style(across, s.Gap(11), s.Shrink(0), s.Padding(12), s.Radius(9),
 			s.Background(colorSide), s.BorderWidth(1), s.BorderColor(colorLine)).Children(func() {
 			ui.Row().Style(s.Width(32), s.Height(32), s.Shrink(0), s.Radius(16), s.Background(colorSel),
@@ -292,7 +335,7 @@ func (a *app) accountCard(l look.Look) {
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					if card.SignedIn {
+					if card.Green {
 						ui.Box().Key("account-dot").Style(s.Width(7), s.Height(7), s.Shrink(0), s.Radius(4),
 							s.Background(signedInColor(a.saved.Get().Tones)))
 					}
@@ -313,7 +356,7 @@ func (a *app) accountCard(l look.Look) {
 			case v.Status.State == account.SignedIn:
 				off, press = v.Leaving, a.signOut
 			case v.Status.State == account.SignedOut:
-				press = a.signIn
+				press = a.userSignIn
 			default:
 				off, press = v.Retrying, a.retryAccount
 			}
@@ -324,5 +367,4 @@ func (a *app) accountCard(l look.Look) {
 			button(card.Button).Key("account").Disabled(off).OnClick(press).Style(small)
 		})
 	})
-	ui.Text(l.AccountNote()).Style(muted, s.Shrink(0))
 }

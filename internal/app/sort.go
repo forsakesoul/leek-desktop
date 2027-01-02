@@ -29,9 +29,32 @@ type sorting struct {
 	lists   int                  // views of it on screen
 	inside  bool                 // the pointer is in the main list or the small panel
 	held    bool                 // a row of the main list is being dragged
+	pressed bool                 // a row of it, or of the small panel, is held down
+	lifter  int                  // the row being dragged, by rowHold's number
+	presser int                  // the row held down, likewise
 	blank   []string             // those without a price when it was
 	pending bool                 // quotes have come that it was not taken of
 	armed   bool                 // a later try is on its way
+}
+
+// rowHold sets a flag of sorting for the row being made. A row that goes lets
+// go of what it holds, which MyGo tells no one, and of no other row's.
+func (a *app) rowHold(flag *bool, owner *int) func(bool) {
+	a.rowHolds++
+	id := a.rowHolds
+	release := func() {
+		if *owner == id {
+			*flag, *owner = false, 0
+		}
+	}
+	ui.OnCleanup(release)
+	return func(on bool) {
+		if on {
+			*flag, *owner = true, id
+		} else {
+			release()
+		}
+	}
 }
 
 func newSorting() sorting {

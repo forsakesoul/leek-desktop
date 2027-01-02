@@ -43,7 +43,8 @@ type reviewDoc struct {
 
 // reviewsState is what is held of the reviews, forgotten behind the veil.
 type reviewsState struct {
-	lib *review.Library
+	root string // the folder of the reviews
+	lib  *review.Library
 
 	on      *ui.Signal[bool] // the main window shows them
 	list    *ui.Signal[[]review.Meta]
@@ -80,8 +81,8 @@ type reviewsState struct {
 
 func newReviews(root string) reviewsState {
 	return reviewsState{
-		lib: review.New(root, quote.Valid),
-		on:  ui.NewSignal(false), list: ui.NewSignalFunc([]review.Meta(nil), nil), loaded: ui.NewSignal(false),
+		lib: review.New(root, quote.Valid), root: root,
+		on: ui.NewSignal(false), list: ui.NewSignalFunc([]review.Meta(nil), nil), loaded: ui.NewSignal(false),
 		failed: ui.NewSignalFunc(say(nil), nil), sel: ui.NewSignal(""),
 		doc: ui.NewSignalFunc(reviewDoc{}, nil), query: ui.NewSignal(""),
 		hits: ui.NewSignalFunc(map[string]string(nil), nil), unfound: ui.NewSignalFunc(say(nil), nil),

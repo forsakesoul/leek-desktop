@@ -56,6 +56,8 @@ type editor struct {
 	asking   *ui.Signal[bool]
 	question say // put into words as drawn, so that letting go of Option veils it
 	confirm  func()
+	// syncAsked is that the question is one of the sync's.
+	syncAsked bool
 
 	naming   *ui.Signal[bool] // the dialog with one field is open
 	name     *ui.Signal[string]
@@ -167,6 +169,9 @@ func (a *app) persist() {
 	default:
 		a.problem.Set(nil)
 	}
+	if err == nil {
+		a.syncSaved()
+	}
 }
 
 // flush writes what has yet to reach the disk, before the app goes away, and
@@ -182,6 +187,7 @@ func (a *app) flush() bool {
 		return false
 	}
 	a.unsaved = false
+	a.syncSaved()
 	return true
 }
 
@@ -338,7 +344,7 @@ func movable(d store.Data, filter, code string) (from, end int, part []string) {
 }
 
 func (a *app) ask(question say, confirm func()) {
-	a.edit.question, a.edit.confirm = question, confirm
+	a.edit.question, a.edit.confirm, a.edit.syncAsked = question, confirm, false
 	a.edit.asking.Set(true)
 }
 
@@ -389,7 +395,10 @@ func removeFrom(d *store.Data, filter, code string) error {
 
 // remove is removeFrom, after asking. A holding that would go with it is
 // said to.
-func (a *app) remove(filter, code string) {
+func (a *app) remove(filter, code string) { a.removeThen(filter, code, func() {}) }
+
+// removeThen is remove, with then run once the code is off.
+func (a *app) removeThen(filter, code string, then func()) {
 	after := a.data.Clone()
 	_ = removeFrom(&after, filter, code)
 	_, held := a.data.Holdings[code]
@@ -405,7 +414,9 @@ func (a *app) remove(filter, code string) {
 		}
 		return question
 	}, func() {
-		a.change(func(d *store.Data) error { return removeFrom(d, filter, code) })
+		if a.change(func(d *store.Data) error { return removeFrom(d, filter, code) }) {
+			then()
+		}
 	})
 }
 
@@ -922,6 +933,7 @@ func (a *app) settingsDialog(l look.Look) {
 				if a.account.client != nil && a.guided(l) {
 					heading(l.AccountHeading())
 					a.accountCard(l)
+					a.syncRows(l)
 				}
 				heading(w.LookSection)
 				row(w.View, "", func() { ui.Segmented(e.appearance, w.Veiled, w.Real).Label(w.View) })
@@ -1092,7 +1104,7 @@ func (a *app) exportLogs() {
 	dir, version := a.logDir, mygo.App.Version()
 	go func() {
 		path, err := askSave(options)
-		refused := err == nil && a.protected(path)
+		refused := err == nil && a.protectedSave(path)
 		if err == nil && path != "" && !refused {
 			err = logs.Export(path, dir, version)
 		}
@@ -1290,11 +1302,11 @@ func (a *app) sidebar(c *ui.Context, l look.Look, data store.Data, filter string
 			for g, fg := range data.FundGroups {
 				key := "g" + strconv.Itoa(g)
 				nav(key, l.Group(g, fg.Name), len(fg.Codes), filter == key, pick(key)).ContextMenu(func(m *ui.Menu) {
-					m.Item(w.Rename).OnClick(func() { a.renameGroup(g, fg.Name) })
-					m.Item(w.DeleteGroup).Disabled(len(fg.Codes) > 0).OnClick(func() {
+					m.Item(w.Rename).OnClick(a.current(func() { a.renameGroup(g, fg.Name) }))
+					m.Item(w.DeleteGroup).Disabled(len(fg.Codes) > 0).OnClick(a.current(func() {
 						a.pickFilter("all", c.Size().Peek().Width >= wideEnough)
 						a.change(func(d *store.Data) error { return d.RemoveGroup(g) })
-					})
+					}))
 				})
 			}
 			textButton("new-group", w.NewGroup, a.newGroup)
@@ -1310,7 +1322,7 @@ func (a *app) sidebar(c *ui.Context, l look.Look, data store.Data, filter string
 			}
 		})
 		a.status(l, l.Veiled)
-		textButton("settings", w.Settings, a.openSettings)
+		a.settingsEntry(l)
 	})
 }
 
@@ -1384,6 +1396,7 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 	ui.Dynamic(func() {
 		switch {
 		case len(shown(a.layout.Get(), filter)) > 0:
+		case filter == "all" && a.emptyEntry(l):
 		case filter == "crypto" && !l.Veiled:
 			a.coinsToAdd(l)
 		default:
@@ -1404,8 +1417,7 @@ func (a *app) list(l look.Look, filter string, shape func() listShape) {
 func (a *app) rows(l look.Look, filter string, shape func() listShape, codes func() []string, by int) {
 	w := l.Words()
 	a.sort.lists++
-	// The end of a drag is not told to a list that has gone.
-	ui.OnCleanup(func() { a.sort.lists, a.sort.inside, a.sort.held = a.sort.lists-1, false, false })
+	ui.OnCleanup(func() { a.sort.lists, a.sort.inside = a.sort.lists-1, false })
 	// A drop made by writing keeps the next list where this one is scrolled.
 	at := a.keptScroll
 	if at == nil {
@@ -1415,6 +1427,7 @@ func (a *app) rows(l look.Look, filter string, shape func() listShape, codes fun
 	// MyGo tells a list by a number it uses again: a drop from the list this
 	// one took the place of must not pass for one of its own.
 	lifted := false
+	var liftedFrom int // the lists the drag began on
 	// Quotes may have come while the list was put away.
 	fresh := true
 	ui.AfterFrame(func() {
@@ -1436,27 +1449,39 @@ func (a *app) rows(l look.Look, filter string, shape func() listShape, codes fun
 			from, _, part := movable(a.data.Data, filter, code)
 			top, fixed := slices.Contains(a.data.Top, code), !slices.Contains(part, code)
 			if a.data.Plain {
-				m.Item(l.ReviewWords().Today).OnClick(func() { a.addToday(code) })
+				m.Item(l.ReviewWords().Today).OnClick(a.current(func() { a.addToday(code) }))
 				m.Separator()
 			}
-			m.Item(l.Top(top)).OnClick(func() { a.toggleTop(code) })
-			m.Item(w.Pin).Disabled(code == a.data.MenuBar).OnClick(func() { a.pin(code) })
-			m.Item(w.ShowInPanel).Checked(slices.Contains(a.data.PanelCodes(), code)).OnClick(func() { a.pick(code) })
+			m.Item(l.Top(top)).OnClick(a.current(func() { a.toggleTop(code) }))
+			m.Item(w.Pin).Disabled(code == a.data.MenuBar).OnClick(a.current(func() { a.pin(code) }))
+			m.Item(w.ShowInPanel).Checked(slices.Contains(a.data.PanelCodes(), code)).OnClick(a.current(func() { a.pick(code) }))
 			m.Separator()
 			if by != 0 {
-				m.Item(l.ManualOrder()).OnClick(func() { a.setSort("hand") })
+				m.Item(l.ManualOrder()).OnClick(a.current(func() { a.setSort("hand") }))
 			} else {
-				m.Item(w.MoveUp).Disabled(fixed || i <= from).OnClick(func() { a.move(filter, []int{i}, i-1) })
-				m.Item(w.MoveDown).Disabled(fixed || i+1 >= from+len(part)).OnClick(func() { a.move(filter, []int{i}, i+2) })
+				m.Item(w.MoveUp).Disabled(fixed || i <= from).OnClick(a.current(func() { a.move(filter, []int{i}, i-1) }))
+				m.Item(w.MoveDown).Disabled(fixed || i+1 >= from+len(part)).OnClick(a.current(func() { a.move(filter, []int{i}, i+2) }))
 			}
-			m.Item(w.Rename).OnClick(func() { a.rename(code) })
+			m.Item(w.Rename).OnClick(a.current(func() { a.rename(code) }))
+			if a.guided(l) && a.keptCode(code) {
+				m.Item(l.ResumeSync()).OnClick(a.current(a.owned(func() {
+					a.syncDo(func() {
+						if err := a.resumeKept(code); err != nil {
+							a.failed(err)
+						}
+					})
+				})))
+			}
 			m.Separator()
-			m.Item(w.Remove).OnClick(func() { a.remove(filter, code) })
+			m.Item(w.Remove).OnClick(a.current(func() { a.remove(filter, code) }))
 		})
 		r.Element().Style(s.Hover(s.Background(colorSel))).OnClick(func() { a.tap(code) })
 		// The list marks a row as the press begins, clicked or not in the end.
+		press := a.rowHold(&a.sort.pressed, &a.sort.presser)
+		lift := a.rowHold(&a.sort.held, &a.sort.lifter)
 		r.Element().OnPress(func(down bool) {
 			a.touch()
+			press(down)
 			if !down {
 				a.edit.selected.Set(a.edit.opened.Peek())
 			}
@@ -1465,11 +1490,13 @@ func (a *app) rows(l look.Look, filter string, shape func() listShape, codes fun
 		// drop: nothing is taken here, only tried once the time has passed.
 		r.Element().OnDragging(func(on bool) {
 			if on {
-				lifted, a.sort.held = true, true
+				lifted = true
+				lift(true)
+				liftedFrom = a.swapped.Peek()
 				return
 			}
 			a.touch()
-			a.sort.held = false
+			lift(false)
 			a.retry(&a.sort)
 		})
 		made := ui.NewMemo(func() item { return a.itemOf(l, code, shape()) })
@@ -1503,7 +1530,7 @@ func (a *app) rows(l look.Look, filter string, shape func() listShape, codes fun
 		})
 	}).SelectionColor(colorSel).Select(a.edit.selected).OnActivate(a.tap)
 	list.Reorder(func(rows []int, to int) {
-		if lifted {
+		if lifted && liftedFrom == a.swapped.Peek() {
 			a.keptScroll = at
 			if !a.move(filter, rows, to) {
 				a.keptScroll = nil
@@ -1817,6 +1844,7 @@ func (a *app) searchResults(l look.Look, filter string) {
 	e := &a.edit
 	ui.Dynamic(func() {
 		data := a.layout.Get()
+		a.swapped.Get() // the buttons are of these lists
 		result := func(label string, buttons func()) {
 			ui.Row().Style(across, s.Padding(2, 18)).Children(func() {
 				ui.Text(label).Style(s.Grow(1), oneRow)
@@ -1833,18 +1861,18 @@ func (a *app) searchResults(l look.Look, filter string) {
 					}
 					result(label, func() {
 						if !m.OTC() {
-							ui.Button(l.Add()).Key("add-" + m.Code).OnClick(func() { a.addStock(m) })
+							ui.Button(l.Add()).Key("add-" + m.Code).OnClick(a.current(func() { a.addStock(m) }))
 							return
 						}
 						groups := data.FundGroups
 						switch g, ok := group(filter, data); {
 						case ok:
-							ui.Button(l.Add()).Key("fund-" + m.Code).OnClick(func() { a.addFund(g, m.Code) })
+							ui.Button(l.Add()).Key("fund-" + m.Code).OnClick(a.current(func() { a.addFund(g, m.Code) }))
 						case len(groups) == 0:
-							ui.Button(l.Add()).Key("fund-" + m.Code).OnClick(func() { a.addFund(0, m.Code) })
+							ui.Button(l.Add()).Key("fund-" + m.Code).OnClick(a.current(func() { a.addFund(0, m.Code) }))
 						default:
 							for g, fg := range groups {
-								ui.Button(l.AddTo(l.Group(g, fg.Name))).Key("fund-" + m.Code + "-" + strconv.Itoa(g)).OnClick(func() { a.addFund(g, m.Code) })
+								ui.Button(l.AddTo(l.Group(g, fg.Name))).Key("fund-" + m.Code + "-" + strconv.Itoa(g)).OnClick(a.current(func() { a.addFund(g, m.Code) }))
 							}
 						}
 					})
@@ -1922,6 +1950,7 @@ func (a *app) dialogs(l look.Look) {
 	})
 	a.ruleDialog(l)
 	a.settingsDialog(l)
+	a.syncDialogs(l)
 }
 
 // listShape is what of the list the room allows.
@@ -1999,6 +2028,7 @@ func (a *app) mainView() {
 					a.hint(l)
 					a.undoBanner(l)
 					a.dragBanner(l)
+					a.syncBanners(l)
 					a.problemBanner(l)
 					if a.reviewing() {
 						a.reviewPage(c, l)
@@ -2019,6 +2049,7 @@ func (a *app) mainView() {
 				})
 			})
 		})
+		a.syncWatch()
 		// Apart from the window's body, which every write remakes: a dialog
 		// made anew loses its scrolling, the focus and a slider in hand.
 		ui.DynamicOn(func() look.Look { return a.viewLook(c) }, func(l look.Look) {
@@ -2050,7 +2081,8 @@ func (a *app) listPane(c *ui.Context, l look.Look, filter string, show func() pa
 			// placeholder short beside a chart.
 			ui.Spacer().Style(s.Grow(.001))
 			search := ui.SearchField(e.query).Placeholder(w.Search).OnChange(a.searchChanged)
-			search.OnSubmit(func() { a.addFirst(filter) })
+			// The filter as it is now: the sync may have moved the group.
+			search.OnSubmit(func() { a.addFirst(filterOf(a.data.Data, e.filter.Peek())) })
 			search.Label(w.Search).Key("search").Style(s.Grow(1000), s.MaxWidth(260))
 			if e.toSearch {
 				e.toSearch = false

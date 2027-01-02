@@ -5,9 +5,6 @@ import "leek-desktop/internal/account"
 // Words of the account. Veiled there is no such thing, and each is empty.
 
 func (l Look) AccountHeading() string { return l.pick("账号", "") }
-func (l Look) AccountNote() string {
-	return l.pick("登录可选。持仓、交易记录和复盘只留在本机。", "")
-}
 
 // AccountCard is what the settings say of the sign-in, and the one thing they
 // offer to do about it.
@@ -15,6 +12,7 @@ type AccountCard struct {
 	Title, Note, Button string // Note and Button are "" for none
 	Primary             bool   // the button is the one to press
 	SignedIn            bool
+	Green               bool // both sides hold the same list
 }
 
 // AccountCard is the card of status. read is whether the store has been read,
@@ -42,7 +40,11 @@ func (l Look) AccountCard(status account.Status, read, waiting bool) AccountCard
 		}
 		return card("读不到本机的登录信息", "请确认"+keeper+"可以使用", "重试")
 	case status.State == account.SignedIn:
-		c := card("已登录", "会自动保持，不用每次登录", "退出登录")
+		note := "会自动保持，不用每次登录"
+		if status.Failure == account.OtherAccount {
+			note = signedInFailure(status.Failure)
+		}
+		c := card("已登录", note, "退出登录")
 		c.SignedIn = !l.Veiled
 		return c
 	}
@@ -78,6 +80,8 @@ func (l Look) AccountFailure(f account.Failure) string {
 		return l.pick("需要重新登录", "")
 	case account.Unconfirmed:
 		return l.pick("本机已退出，服务器没有确认", "")
+	case account.OtherAccount:
+		return l.pick("登录的不是同一个账号，原来的登录没变", "")
 	}
 	return ""
 }

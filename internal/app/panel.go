@@ -32,6 +32,7 @@ func (a *app) panelView() {
 	root.Children(func() {
 		ui.Dynamic(func() {
 			l, data := a.viewLook(c), a.layout.Get()
+			a.swapped.Get() // the rows are of these lists
 			w := l.Words()
 			choosing := a.edit.choosing.Get()
 			all, picked := data.Codes(), data.PanelCodes()
@@ -91,11 +92,15 @@ func (a *app) panelView() {
 					row := ui.ButtonBase().Key("row-"+code).Style(across, s.Gap(8), s.Width(s.Fill), s.Padding(8, 16), s.Shrink(0), s.Hover(s.Background(colorSel)))
 					in := slices.Contains(picked, code)
 					if choosing {
-						row.Role(ui.RoleCheckBox).Checked(in).OnClick(func() { a.pick(code) })
+						row.Role(ui.RoleCheckBox).Checked(in).OnClick(a.current(func() { a.pick(code) }))
 					} else {
 						row.OnClick(func() { a.reveal(code) })
 					}
-					row.OnPress(func(bool) { a.side.touched = a.now() })
+					press := a.rowHold(&a.side.pressed, &a.side.presser)
+					row.OnPress(func(down bool) {
+						a.side.touched = a.now()
+						press(down)
+					})
 					row.Children(func() {
 						if choosing {
 							tick(in)

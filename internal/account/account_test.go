@@ -97,6 +97,9 @@ type service struct {
 	ahead    time.Duration
 	cut      map[string]bool // answers that break off
 	ticket   any             // sent as website_ticket; json.RawMessage("null") for null
+	// Put over what a token answer says of access; nil for a name leaves it out.
+	grant map[string]any
+	api   http.HandlerFunc // answers what is under /api
 }
 
 func newKey(t *testing.T) *ecdsa.PrivateKey {
@@ -118,6 +121,13 @@ func newService(t *testing.T) *service {
 }
 
 func (s *service) serve(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api") {
+		s.mu.Lock()
+		api := s.api
+		s.mu.Unlock()
+		api(w, r)
+		return
+	}
 	s.mu.Lock()
 	path := r.URL.Path
 	status, body := s.status[path], s.body[path]
@@ -193,7 +203,15 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request) {
 		sig := make([]byte, 64)
 		x.FillBytes(sig[:32])
 		y.FillBytes(sig[32:])
-		tokens := map[string]any{"refresh_token": "refresh-" + strconv.Itoa(s.n), "id_token": signed + "." + b64(sig), "access_token": "access"}
+		tokens := map[string]any{"refresh_token": "refresh-" + strconv.Itoa(s.n), "id_token": signed + "." + b64(sig),
+			"access_token": "access-" + strconv.Itoa(s.n), "token_type": "Bearer", "expires_in": 600}
+		for name, v := range s.grant {
+			if v == nil {
+				delete(tokens, name)
+			} else {
+				tokens[name] = v
+			}
+		}
 		if s.ticket != nil {
 			tokens["website_ticket"] = s.ticket
 		}
@@ -226,7 +244,8 @@ func client(t *testing.T, s *service) (*Client, *store) {
 	return c, m
 }
 
-var testPages = Pages{SignedIn: "in", Canceled: "canceled", Failed: "failed", Pending: "pending"}
+var testPages = Pages{SignedIn: "in", Canceled: "canceled", Failed: "failed", Pending: "pending",
+	Synced: "synced", SyncCanceled: "sync canceled", SyncFailed: "sync failed"}
 
 // staying is a browser that goes nowhere it is sent.
 var staying = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -236,7 +255,8 @@ func comeBack(t *testing.T, s *service, address string, change func(q url.Values
 	t.Helper()
 	u, err := url.Parse(address)
 	if err != nil {
-		t.Error(err)
+		// An error may hold the address: only its kind is told.
+		t.Errorf("%T", err)
 		return 0, ""
 	}
 	a := u.Query()
@@ -244,7 +264,7 @@ func comeBack(t *testing.T, s *service, address string, change func(q url.Values
 	q := url.Values{"code": {"code"}, "state": {a.Get("state")}, "iss": {s.URL}}
 	req, err := http.NewRequest("GET", a.Get("redirect_uri"), nil)
 	if err != nil {
-		t.Error(err)
+		t.Errorf("%T", err)
 		return 0, ""
 	}
 	if change != nil {
@@ -253,7 +273,7 @@ func comeBack(t *testing.T, s *service, address string, change func(q url.Values
 	req.URL.RawQuery = q.Encode()
 	res, err := staying.Do(req)
 	if err != nil {
-		t.Error(err)
+		t.Errorf("%T", err)
 		return 0, ""
 	}
 	defer res.Body.Close()
@@ -362,7 +382,7 @@ func TestSigningInKeepsOnlyWhatRenewingNeeds(t *testing.T) {
 		names = append(names, k)
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"nonce", "refresh_token", "renewed", "sub"}) {
+	if !slices.Equal(names, []string{"grant", "nonce", "refresh_token", "renewed", "sub"}) {
 		t.Fatal(names)
 	}
 	if !strings.Contains(c.key, s.URL) || strings.Contains(string(m.held[c.key]), "access") {
@@ -1258,21 +1278,25 @@ func TestATicketSendsTheBrowserOnToTheWebsite(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	open, pages := returning(t, s, nil)
 	address := make(chan string, 1)
-	stored := make(chan bool, 1)
 	done := signingIn(c, ctx, func(a string) error {
 		address <- a
-		err := open(a)
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		stored <- len(m.held) == 1
-		return err
+		return open(a)
 	})
 	<-held
 	if status, page := comeBack(t, s, <-address, nil); status != 400 || page != "" {
 		t.Error("a second return:", status, masked(page))
 	}
+	m.setting, m.letGo = make(chan struct{}), make(chan struct{})
 	release()
+	<-m.setting
+	select {
+	case page := <-pages:
+		t.Fatal("answered before it was stored:", page.status)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(m.letGo)
 	got := <-done
+	m.setting, m.letGo = nil, nil
 	// As the app does once SignIn is back: the answer is out by then.
 	cancel()
 	if got.State != SignedIn || got.Failure != NoFailure {
@@ -1280,9 +1304,6 @@ func TestATicketSendsTheBrowserOnToTheWebsite(t *testing.T) {
 	}
 	if page := <-pages; page != sentOn(s) {
 		t.Fatal(masked(page))
-	}
-	if !<-stored {
-		t.Fatal("sent on before it was stored")
 	}
 	for what, held := range map[string]string{"store": string(m.held[c.key]), "status": fmt.Sprintf("%+v", got), "log": said.String()} {
 		if strings.Contains(held, testTicket) {
@@ -1320,10 +1341,11 @@ func TestWhatIsNoTicketSignsInAndStays(t *testing.T) {
 		open, pages := returning(t, s, nil)
 		got := c.SignIn(context.Background(), open)
 		if got.State != SignedIn || got.Failure != NoFailure || len(m.held) != 1 {
-			t.Error(name, masked(got))
+			t.Error(name, got.State, got.Failure)
 		}
+		// What is shown may hold the ticket in a form masked would miss.
 		if page := <-pages; page != (shown{200, "in"}) {
-			t.Error(name, masked(page))
+			t.Error(name, page.status)
 		}
 	}
 }

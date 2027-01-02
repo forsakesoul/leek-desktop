@@ -32,12 +32,17 @@ type keychain struct {
 	gets int
 	// Fails every change.
 	stuck bool
+	// Fails every read.
+	lost bool
 }
 
 func (k *keychain) Get(key string) ([]byte, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.gets++
+	if k.lost {
+		return nil, errors.New("locked")
+	}
 	if v, ok := k.held[key]; ok {
 		return []byte(v), nil
 	}
@@ -195,6 +200,8 @@ func accountApp(t *testing.T, s *accountService, keys *keychain) *withAccounts {
 	a.data.Plain = true
 	a.saved.Set(a.data.Clone())
 	a.onMain = func(f func()) { a.posted <- f }
+	// The sync's timer is run by the tests of it alone.
+	a.sync.after = func(time.Duration, func()) func() { return func() {} }
 	a.startAccount()
 	a.account.front = func() { a.fronts++ }
 	a.answer()
@@ -290,9 +297,12 @@ func TestSigningInAndOutFromTheSettings(t *testing.T) {
 	}
 	a.answer()
 	tt.Advance(time.Second)
-	if !tt.HasText("已登录") || !tt.HasText("登录可选。持仓、交易记录和复盘只留在本机。") || tt.HasText("sub-secret") {
+	if !tt.HasText("已登录") || !tt.HasText(look.Look{}.SyncFootnote(true)) || tt.HasText("sub-secret") {
 		t.Fatal(tt.Texts())
 	}
+	// Signing in is not agreeing to sync: it is asked.
+	press(t, tt, "先不同步")
+	tt.Advance(time.Second)
 	press(t, tt, "退出登录")
 	a.answer()
 	tt.Advance(time.Second)
@@ -627,16 +637,16 @@ func TestTheAccountCardAtEachTurn(t *testing.T) {
 		{accountView{}, "正在读取…", "", "", false},
 		{waiting, "正在等浏览器", "请在浏览器里选择账号并确认", "取消", false},
 		{with(waiting, func(v *accountView) { v.Canceling = true }), "正在等浏览器", "请在浏览器里选择账号并确认", "取消", true},
-		{status(account.SignedOut, 0), "未登录", "可用 GitHub、Google 或 Apple 登录", "登录", false},
+		{status(account.SignedOut, 0), "未登录", "登录后，换电脑也能取回自选", "登录", false},
 		{status(account.SignedOut, account.NotCompleted), "没有完成登录", "可能已取消或超时，可以再试一次", "登录", false},
 		{status(account.SignedOut, account.Unreachable), "没连上账号服务器", "请检查网络，稍后再试", "登录", false},
 		{status(account.SignedOut, account.NotSaved), "登录信息存不进本机", "没有登录，可以再试一次", "登录", false},
 		{status(account.SignedOut, account.Expired), "登录已过期", again, "重新登录", false},
 		{status(account.SignedOut, account.SignInAgain), "需要重新登录", again, "重新登录", false},
 		{status(account.SignedOut, account.Unconfirmed), "本机已退出", "服务器没有确认，不影响本机使用", "登录", false},
-		{in, "已登录", "会自动保持，不用每次登录", "退出登录", false},
-		{status(account.SignedIn, account.Unreachable), "已登录", "会自动保持，不用每次登录", "退出登录", false},
-		{with(in, func(v *accountView) { v.Leaving = true }), "已登录", "会自动保持，不用每次登录", "退出登录", true},
+		{in, "已登录", "这台电脑还没开启同步", "退出登录", false},
+		{status(account.SignedIn, account.Unreachable), "已登录", "这台电脑还没开启同步", "退出登录", false},
+		{with(in, func(v *accountView) { v.Leaving = true }), "已登录", "这台电脑还没开启同步", "退出登录", true},
 		{unreadable, "读不到本机的登录信息", keeper, "重试", false},
 		{with(unreadable, func(v *accountView) { v.Retrying = true }), "读不到本机的登录信息", keeper, "重试", true},
 		{uncleared, "本机的登录信息没清掉", "请再试一次", "重试", false},
@@ -644,7 +654,7 @@ func TestTheAccountCardAtEachTurn(t *testing.T) {
 	} {
 		a.account.view.Set(x.view)
 		tt.Advance(time.Second)
-		if !tt.HasText(x.title) || x.note != "" && !tt.HasText(x.note) || !tt.HasText("登录可选。持仓、交易记录和复盘只留在本机。") {
+		if !tt.HasText(x.title) || x.note != "" && !tt.HasText(x.note) || !tt.HasText(look.Look{}.SyncFootnote(x.view.Status.State == account.SignedIn)) {
 			t.Error(x.title, x.note, tt.Texts())
 		}
 		for _, label := range []string{"登录", "重新登录", "取消登录", "退出登录", "重试"} {

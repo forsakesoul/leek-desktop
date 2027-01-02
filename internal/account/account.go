@@ -6,6 +6,7 @@
 package account
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,8 @@ import (
 const (
 	clientID = "probelet-desktop"
 	scope    = "openid"
+	// The scope that lets the watchlist be read and written.
+	syncScope = "watchlist"
 
 	renewEvery = 24 * time.Hour
 	retryAfter = time.Hour
@@ -43,6 +46,9 @@ type Secrets interface {
 // ErrNotFound is what Secrets.Get fails with when nothing is stored.
 var ErrNotFound = errors.New("account: no such secret")
 
+// errNotRead is for put, where what was there is not asked after.
+var errNotRead = errors.New("account: not read")
+
 // State is how the sign-in stands.
 type State int
 
@@ -64,6 +70,7 @@ const (
 	Expired              // the service no longer takes the refresh token
 	SignInAgain          // a renewal was answered, and cannot be kept
 	Unconfirmed          // signed out here, which the service did not confirm
+	OtherAccount         // the browser came back with another account
 )
 
 // Status is all that is told of the sign-in.
@@ -72,6 +79,16 @@ type Status struct {
 	Failure Failure
 	// When it was last renewed, and no renewal is before Retry.
 	Renewed, Retry time.Time
+	// Account stands for who is signed in where, "" for no one, and does not
+	// give the identifier away. Turn counts, in this process, the sign-ins made
+	// and ended: what was read in one turn does not belong to another.
+	Account string
+	Turn    uint64
+	// Grant is one sign-in, from its making to its end, across runs: a renewal
+	// keeps it and signing in again does not. "" if it has none.
+	Grant string
+	// Sync is that this sign-in may read and write the watchlist.
+	Sync bool
 }
 
 // Due reports whether it is time to renew: a day after the last renewal, or
@@ -86,6 +103,10 @@ type record struct {
 	RefreshToken string    `json:"refresh_token,omitempty"`
 	Nonce        string    `json:"nonce,omitempty"`
 	Renewed      time.Time `json:"renewed,omitzero"`
+	// In the one record with the token, so that neither is there without the
+	// other. One stored before there was such a thing has none.
+	Grant string `json:"grant,omitempty"`
+	Sync  bool   `json:"sync,omitempty"`
 }
 
 // Client is one sign-in at one issuer. Its methods may be called from any
@@ -106,6 +127,13 @@ type Client struct {
 	// be used again, and why is what to say once it is gone.
 	uncleared bool
 	why       Failure
+	turn      uint64
+	// Kept in memory only, one value to a token published: which one a request
+	// carried is told by it and not by its text. No renewal is made for one
+	// before dry, and no request before refused. A 401 before replaced has
+	// passed is the second within an hour, whichever requests the two were of.
+	access                 *access
+	dry, refused, replaced time.Time
 }
 
 var loopback = regexp.MustCompile(`^http://127\.0\.0\.1:([1-9]\d{0,4})$`)
@@ -138,21 +166,65 @@ func validIssuer(issuer string) bool {
 	return err == nil && u.Hostname() != "" && u.User == nil && issuer == "https://"+u.Host
 }
 
-// read is what is stored, a zero record when signed out. One that cannot be
-// made out is no sign-in, and the next writes over it.
-func (c *Client) read() (record, error) {
-	var r record
+// stored is the store's entry as it stands, nil where there is none.
+func (c *Client) stored() ([]byte, error) {
 	b, err := c.secrets.Get(c.key)
 	if errors.Is(err, ErrNotFound) {
-		return record{}, nil
+		return nil, nil
 	}
+	return b, err
+}
+
+// parse is the record in an entry, a zero one when signed out. One that cannot
+// be made out is no sign-in, and the next writes over it.
+func parse(b []byte) record {
+	var r record
+	if json.Unmarshal(b, &r) != nil || r.RefreshToken == "" {
+		return record{}
+	}
+	return r
+}
+
+// read is what is stored, a zero record when signed out.
+func (c *Client) read() (record, error) {
+	b, err := c.stored()
 	if err != nil {
 		return record{}, err
 	}
-	if json.Unmarshal(b, &r) != nil || r.RefreshToken == "" {
-		return record{}, nil
+	return parse(b), nil
+}
+
+// written is what became of a record put in the store.
+type written int
+
+const (
+	isThere  written = iota // the store holds it
+	notThere                // the store holds what it held
+	unknown                 // it cannot be told which, if either
+)
+
+// put stores r over before, the entry there was, which failed to be read where
+// unread is set. A store may fail a write that it has made, so that after a
+// failure it is what reads back that counts. Nothing is written a second time:
+// that could fail in the same way.
+func (c *Client) put(r record, before []byte, unread error) written {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return notThere
 	}
-	return r, nil
+	if c.secrets.Set(c.key, b) == nil {
+		return isThere
+	}
+	after, err := c.stored()
+	switch {
+	case err != nil:
+		return unknown
+	case bytes.Equal(after, b):
+		return isThere
+	case unread == nil && bytes.Equal(after, before):
+		return notThere
+	}
+	return unknown
 }
 
 func (c *Client) write(r record) error {
@@ -165,9 +237,11 @@ func (c *Client) write(r record) error {
 
 // clear takes the sign-in out of the store, by an empty one where it cannot be
 // deleted, and says how things stand. why is the failure to show once it is
-// out: until then nothing is to be claimed.
+// out: until then nothing is to be claimed. A write that fails and was made all
+// the same is taken for not made, which claims no more than is so.
 func (c *Client) clear(why Failure) Status {
 	c.retry = time.Time{}
+	c.turned()
 	if c.secrets.Delete(c.key) != nil && c.write(record{}) != nil {
 		c.uncleared, c.why = true, why
 		return c.stuck()
@@ -179,7 +253,7 @@ func (c *Client) clear(why Failure) Status {
 func (c *Client) stuck() Status { return Status{State: Uncleared} }
 
 func (c *Client) signedIn(r record) Status {
-	return Status{State: SignedIn, Renewed: r.Renewed, Retry: c.retry}
+	return Status{State: SignedIn, Renewed: r.Renewed, Retry: c.retry, Account: c.mark(r.Sub), Turn: c.turn, Grant: r.Grant, Sync: r.Sync}
 }
 
 // Load says how the sign-in stands by the store. Where the store could not be
@@ -219,8 +293,16 @@ func (c *Client) Renew(ctx context.Context) Status {
 	if !c.signedIn(old).Due(c.now()) {
 		return c.signedIn(old)
 	}
+	return c.renew(ctx, old)
+}
+
+// renew trades the refresh token of old, due or not. c.mu is held.
+func (c *Client) renew(ctx context.Context, old record) Status {
 	later := func(wait time.Duration) Status {
-		c.retry = c.now().Add(min(max(wait, retryAfter), longestWait))
+		// Given up on before anything was sent, which is no failure.
+		if ctx.Err() == nil {
+			c.retry = c.now().Add(min(max(wait, retryAfter), longestWait))
+		}
 		return c.signedIn(old)
 	}
 	p, err := c.discover(ctx)
@@ -235,6 +317,7 @@ func (c *Client) Renew(ctx context.Context) Status {
 		return c.signedIn(old)
 	}
 	ctx = context.WithoutCancel(ctx)
+	sent := c.now()
 	t, err := c.token(ctx, p, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {old.RefreshToken}})
 	if e := (*refused)(nil); errors.As(err, &e) && e.status == http.StatusBadRequest && e.code == "invalid_grant" {
 		return c.clear(Expired)
@@ -248,12 +331,15 @@ func (c *Client) Renew(ctx context.Context) Status {
 		c.revoke(p, t.RefreshToken)
 		return c.clear(SignInAgain)
 	}
-	next := record{Sub: old.Sub, RefreshToken: t.RefreshToken, Nonce: old.Nonce, Renewed: c.now()}
-	if c.write(next) != nil {
+	next := record{Sub: old.Sub, RefreshToken: t.RefreshToken, Nonce: old.Nonce, Renewed: c.now(), Grant: old.Grant, Sync: old.Sync}
+	// The old token is spent: nothing but the new one in the store goes on.
+	if c.put(next, nil, errNotRead) != isThere {
 		c.revoke(p, t.RefreshToken)
 		return c.clear(SignInAgain)
 	}
 	c.retry = time.Time{}
+	// Only now that what it came with is checked and stored.
+	c.publish(t, next.Sub, sent)
 	return c.signedIn(next)
 }
 

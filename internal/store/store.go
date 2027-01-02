@@ -81,6 +81,11 @@ type Data struct {
 	NoChart     bool     `json:"noChart,omitempty"`
 	NoMarket    bool     `json:"noMarket,omitempty"`   // without the indexes above the list
 	ReviewTold  bool     `json:"reviewTold,omitempty"` // where reviews are kept has been said
+	// Fresh marks a new install whose lists have never been saved changed.
+	Fresh bool `json:"fresh,omitempty"`
+	// Link ties the data to the state of the sync. Data put in its place, from
+	// a backup or the like, is written without it.
+	Link string `json:"link,omitempty"`
 }
 
 const (
@@ -166,7 +171,7 @@ func Open(dir string) *Store {
 			s.Data, s.Broken = Data{Version: version}, ErrMissing
 		} else {
 			// Whoever is new has to see what this is before it is veiled.
-			s.Plain, s.Hint = true, true
+			s.Plain, s.Hint, s.Fresh = true, true, true
 		}
 	case err != nil:
 		s.Data, s.Broken = Data{Version: version}, err
@@ -209,7 +214,8 @@ func (s *Store) Restorable() bool {
 	return err == nil
 }
 
-// Restore takes the backup for the data, keeping the file it replaces.
+// Restore takes the backup for the data, keeping the file it replaces. What it
+// writes has no Link.
 func (s *Store) Restore() error {
 	d, err := s.read("data.json.bak")
 	if err != nil {
@@ -218,6 +224,14 @@ func (s *Store) Restore() error {
 	b, err := os.ReadFile(s.Backup())
 	if err != nil {
 		return err
+	}
+	// Written as it is where that will do: never first with the Link and then
+	// without.
+	if d.Link != "" {
+		d.Link = ""
+		if b, err = json.MarshalIndent(d, "", "  "); err != nil {
+			return err
+		}
 	}
 	// Copied, not moved: the file is replaced in one step or not at all.
 	switch bad, err := os.ReadFile(s.path("data.json")); {
@@ -244,6 +258,8 @@ func (s *Store) Save() error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
+	// Changed once is changed, even if it is later changed back.
+	s.Fresh = s.Fresh && s.listsDefaults()
 	b, err := json.MarshalIndent(s.Data, "", "  ")
 	if err != nil {
 		return err
@@ -257,6 +273,23 @@ func (s *Store) Save() error {
 		return err
 	}
 	return s.write("data.json", b)
+}
+
+// Swap puts what edit makes of the data in its place and saves it, or leaves
+// all as it was. No copy is kept aside.
+func (s *Store) Swap(edit func(*Data)) error {
+	if s.Broken != nil {
+		return s.Broken
+	}
+	old := s.Data
+	next := old.Clone()
+	edit(&next)
+	s.Data = next
+	if err := s.Save(); err != nil {
+		s.Data = old
+		return err
+	}
+	return nil
 }
 
 func (s *Store) write(name string, b []byte) error { return WriteFile(s.path(name), b) }
@@ -277,8 +310,12 @@ func (s *Store) SetSinaDown(down bool) {
 	}
 }
 
-// Clone shares no slice with d.
+// Clone shares no slice, map or pointer with d.
 func (d Data) Clone() Data {
+	if d.Fade != nil {
+		fade := *d.Fade
+		d.Fade = &fade
+	}
 	d.Aliases = maps.Clone(d.Aliases)
 	d.Holdings = maps.Clone(d.Holdings)
 	d.Alerts.Rules = maps.Clone(d.Alerts.Rules)
@@ -410,7 +447,7 @@ func (d *Data) groupName(name string) (string, error) {
 	if name == "" {
 		return "", ErrGroupName
 	}
-	if slices.ContainsFunc(d.FundGroups, func(g Group) bool { return g.Name == name }) {
+	if slices.ContainsFunc(d.FundGroups, func(g Group) bool { return strings.TrimSpace(g.Name) == name }) {
 		return "", ErrSameName
 	}
 	return name, nil

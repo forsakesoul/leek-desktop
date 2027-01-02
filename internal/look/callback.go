@@ -46,6 +46,14 @@ func (l Look) CallbackPages() account.Pages {
 			"这一页可以关掉了。", "没有自动切回时，请点"+bar+" "+AppName+" 图标。"),
 		Canceled: page(lineBroken, "已取消登录", "已取消登录", "原有功能照常使用，这一页可以关掉了。", ""),
 		Failed:   page(lineBroken, "没有完成登录", "没有完成登录", "请回到 "+AppName+"，重新点一次“登录”。", ""),
-		Pending:  page(lineOpen, "请回到 "+AppName, "请回到 <em>"+AppName+"</em>", "登录结果会显示在“设置 → 账号”里。", ""),
+		Synced: page(lineThere, "已同意同步自选", "已同意<em>同步自选</em>",
+			"可以回到 "+AppName+" 了，这一页可以关掉。", "没有自动切回时，请点"+bar+" "+AppName+" 图标。"),
+		// Asked signed in or out, and after a write of unknown outcome: neither
+		// says how the sign-in stands, nor that no leave was stored.
+		SyncCanceled: page(lineBroken, "没有同意同步自选", "没有同意<em>同步自选</em>",
+			"自选没有上传，原有功能照常使用，这一页可以关掉了。", ""),
+		SyncFailed: page(lineBroken, "同意同步没有完成", "同意同步没有完成",
+			"自选没有上传，原有功能照常使用。", "请回到 "+AppName+" 看一下结果，再决定要不要重试。"),
+		Pending: page(lineOpen, "请回到 "+AppName, "请回到 <em>"+AppName+"</em>", "结果会显示在“设置 → 账号”里。", ""),
 	}
 }

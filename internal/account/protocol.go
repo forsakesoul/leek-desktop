@@ -153,12 +153,27 @@ func (c *Client) keys(ctx context.Context, p provider) ([]jwk, error) {
 type tokens struct {
 	RefreshToken string          `json:"refresh_token"`
 	IDToken      json.RawMessage `json:"id_token"`
+	// For requests made as the account. Nor does the sign-in depend on these.
+	AccessToken json.RawMessage `json:"access_token"`
+	TokenType   json.RawMessage `json:"token_type"`
+	ExpiresIn   json.RawMessage `json:"expires_in"`
+	// Left out where what was asked for is what was given.
+	Scope json.RawMessage `json:"scope"`
 	// Given where the user asked to be signed in to the website too. Whatever
 	// it is, the sign-in does not depend on it.
 	WebsiteTicket json.RawMessage `json:"website_ticket"`
 }
 
 var ticket = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+
+// syncs reports whether an answer to a request for the watchlist gave it.
+func (t tokens) syncs() bool {
+	if t.Scope == nil {
+		return true
+	}
+	var s string
+	return json.Unmarshal(t.Scope, &s) == nil && slices.Contains(strings.Fields(s), syncScope)
+}
 
 // website is where the browser that signed in is sent to sign in to the
 // website, "" for nowhere. The address is made here and the ticket is its

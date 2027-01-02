@@ -46,7 +46,8 @@ func (d Data) Export(at time.Time) ([]byte, error) {
 
 // Replace puts what edit makes of the data in its place, all of it or none:
 // a copy of the file is kept first, named after kind, and nothing changes
-// unless the new one is written. added is what is listed now and was not.
+// unless the new one is written. What is written has no Link. added is what is
+// listed now and was not.
 func (s *Store) Replace(kind string, edit func(*Data)) (added []string, err error) {
 	if s.Broken != nil {
 		return nil, s.Broken
@@ -54,16 +55,14 @@ func (s *Store) Replace(kind string, edit func(*Data)) (added []string, err erro
 	if err := s.Keep(kind); err != nil {
 		return nil, err
 	}
-	old := s.Data
-	next := old.Clone()
-	edit(&next)
-	s.Data = next
-	if err := s.Save(); err != nil {
-		s.Data = old
+	was := s.Codes()
+	if err := s.Swap(func(d *Data) {
+		edit(d)
+		d.Link = ""
+	}); err != nil {
 		return nil, err
 	}
-	was := old.Codes()
-	return slices.DeleteFunc(next.Codes(), func(c string) bool { return slices.Contains(was, c) }), nil
+	return slices.DeleteFunc(s.Codes(), func(c string) bool { return slices.Contains(was, c) }), nil
 }
 
 // Keep copies the data file aside under a name of its own, before all of it
@@ -87,7 +86,8 @@ func (s *Store) Keep(kind string) error {
 	return s.write(name, b)
 }
 
-// Swapped by a test, to fail a write.
+// Swapped by a test, to fail a write. The syncer's tests reach it by name, to
+// spare themselves the wait on the disk.
 var syncFile = (*os.File).Sync
 
 // ExportFile is WriteFile for a file the user chose. One not there yet is
@@ -121,7 +121,7 @@ func WriteFile(path string, b []byte) error {
 	defer os.Remove(f.Name()) // gone already once renamed
 	_, err = f.Write(b)
 	if err == nil {
-		err = f.Sync()
+		err = syncFile(f)
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err

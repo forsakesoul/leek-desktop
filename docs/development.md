@@ -25,6 +25,10 @@ LEEK_ISSUER=http://127.0.0.1:4100 /tmp/pulse -data /tmp/pulse-data
 
 钥匙串是真的，按服务地址分条。试完在应用里点“退出登录”。
 
+自选同步用同一套变量：本机账号服务要认 scope `watchlist` 并提供 `/oidc/sync/watchlist`。试双设备要两台机器或两个系统用户：登录按系统用户和服务地址存，换数据目录仍是同一个登录。同步状态在各自数据目录的 `sync.json`，删掉它等于这台电脑从没开过同步。
+
+不连服务的界面和行为检查在 `internal/app/sync_view_test.go`，用 `internal/syncfake` 当服务端。
+
 ## 打包
 
 对外发布按 [发布](release.md) 走 `scripts/release.sh`，它出三个平台的下载 zip 和更新文件。版本号在 `mygo.json`，包名不带版本号。`LICENSE` 和 `THIRD_PARTY_NOTICES.md` 由 `mygo.json` 的 `resources` 放进包里；依赖有变化时同步后者。
@@ -38,7 +42,7 @@ go tool mygo build -platform windows/amd64 -skip-installer -o build/windows
 
 ## 自动检查
 
-`.github/workflows/check.yml` 在 macOS 和 Windows 上跑 `go vet` 和 `go test -race`，并在 Windows 上启动冒烟版，用 `.github/shots.sh` 截主窗口、小面板、浮窗和设置页，作为 artifact `windows-screenshots` 上传。
+`.github/workflows/check.yml` 在 macOS 和 Windows 上跑 `go vet` 和 `go test -race`（`internal/syncer` 的测试分四个进程同时跑，`TestInterleaved*` 占三个、其余一个，否则 Windows 上会超过单个测试程序的 10 分钟上限；本机直接 `go test -race ./...` 即可），并在 Windows 上启动冒烟版，用 `.github/shots.sh` 截主窗口、小面板、浮窗和设置页，作为 artifact `windows-screenshots` 上传。
 
 ## 自动化驱动
 

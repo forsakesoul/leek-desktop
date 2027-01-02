@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -200,5 +201,176 @@ func TestRestoreKeepsWhatWasSaidOfReviews(t *testing.T) {
 	d.SetLists(defaults())
 	if !d.ReviewTold || d.Lists().ReviewTold {
 		t.Error("kept", d.ReviewTold, "in the lists", d.Lists().ReviewTold)
+	}
+}
+
+// linked is a saved store whose data is tied to a sync, with the backup too.
+func linked(t *testing.T) *Store {
+	t.Helper()
+	s := Open(t.TempDir())
+	s.Link = "link-one"
+	for range 2 {
+		if err := s.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
+// failing has the write of one file fail, named as WriteFile makes it.
+func failing(t *testing.T, name string) {
+	was := syncFile
+	t.Cleanup(func() { syncFile = was })
+	syncFile = func(f *os.File) error {
+		if regexp.MustCompile(`^` + name + `\.\d+\.tmp$`).MatchString(filepath.Base(f.Name())) {
+			return errors.New("disk full")
+		}
+		return was(f)
+	}
+}
+
+// files is all that is in the store's directory, by name.
+func files(t *testing.T, s *Store) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(s.Dir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(s.Dir(), e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[e.Name()] = string(b)
+	}
+	return out
+}
+
+func TestSaveKeepsTheLink(t *testing.T) {
+	s := linked(t)
+	if err := s.AddStock("sz000001"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(); err != nil || Open(s.Dir()).Link != "link-one" {
+		t.Fatal(err, Open(s.Dir()).Link)
+	}
+	fresh := Open(t.TempDir())
+	fresh.Link = "link-one"
+	if !fresh.Untouched() {
+		t.Fatal("a link is a change of the lists")
+	}
+}
+
+func TestSwapSavesOrLeavesAllAsItWas(t *testing.T) {
+	s := linked(t)
+	fade := 30
+	s.Fade = &fade
+	if err := s.Swap(func(d *Data) { d.Stocks, d.Link = []string{"sz000001"}, "link-two" }); err != nil {
+		t.Fatal(err)
+	}
+	if got := Open(s.Dir()); got.Link != "link-two" || !slices.Equal(got.Stocks, []string{"sz000001"}) {
+		t.Fatal(got.Link, got.Stocks)
+	}
+	if m, _ := filepath.Glob(filepath.Join(s.Dir(), "data.json.before-*")); len(m) != 0 {
+		t.Fatal("a copy kept aside", m)
+	}
+	for _, name := range []string{`data\.json\.bak`, `data\.json`} {
+		t.Run(name, func(t *testing.T) {
+			failing(t, name)
+			held, disk := s.Data.Clone(), files(t, s)["data.json"]
+			err := s.Swap(func(d *Data) {
+				d.Stocks[0], d.Link, *d.Fade = "hk00700", "", 50
+				d.FundGroups[0].Codes[0] = "000001"
+			})
+			if err == nil || !reflect.DeepEqual(s.Data, held) || files(t, s)["data.json"] != disk {
+				t.Errorf("%v %+v", err, s.Data)
+			}
+		})
+	}
+	broken := &Store{Broken: ErrDamaged, dir: s.Dir()}
+	if err := broken.Swap(func(*Data) { t.Error("edited") }); !errors.Is(err, ErrDamaged) {
+		t.Error(err)
+	}
+}
+
+func TestReplaceTakesTheLinkAwayInTheSameWrite(t *testing.T) {
+	s := linked(t)
+	list := s.Lists()
+	added, err := s.Replace("restore", func(d *Data) {
+		d.SetLists(list)
+		d.Link = "from-elsewhere"
+	})
+	if err != nil || len(added) != 0 || s.Link != "" || Open(s.Dir()).Link != "" {
+		t.Fatal(added, err, s.Link)
+	}
+	for _, name := range []string{`data\.json\.before-.*`, `data\.json\.bak`, `data\.json`} {
+		t.Run(name, func(t *testing.T) {
+			s := linked(t)
+			failing(t, name)
+			held, disk := s.Data.Clone(), files(t, s)["data.json"]
+			_, err := s.Replace("restore", func(d *Data) { d.Stocks = nil })
+			if err == nil || !reflect.DeepEqual(s.Data, held) || files(t, s)["data.json"] != disk {
+				t.Errorf("%v %+v", err, s.Data)
+			}
+		})
+	}
+}
+
+func TestAnExportHasNoLink(t *testing.T) {
+	d := full()
+	d.Link = "link-one"
+	b, err := d.Export(time.Now())
+	if err != nil || strings.Contains(string(b), "link") || d.Lists().Link != "" {
+		t.Fatal(err, string(b))
+	}
+}
+
+func TestRestoreFromTheBackupFileWritesNoLink(t *testing.T) {
+	damaged := func(t *testing.T) *Store {
+		s := linked(t)
+		if err := os.WriteFile(filepath.Join(s.Dir(), "data.json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Open(s.Dir())
+	}
+	s := damaged(t)
+	// Every write of the data file, as it is about to be put in place.
+	var written []string
+	was := syncFile
+	t.Cleanup(func() { syncFile = was })
+	syncFile = func(f *os.File) error {
+		if !strings.Contains(filepath.Base(f.Name()), "damaged") {
+			b, _ := os.ReadFile(f.Name())
+			written = append(written, string(b))
+		}
+		return was(f)
+	}
+	if err := s.Restore(); err != nil || s.Link != "" || Open(s.Dir()).Link != "" {
+		t.Fatal(err, s.Link)
+	}
+	if len(written) != 1 || strings.Contains(written[0], "link") {
+		t.Fatal(written)
+	}
+	syncFile = was
+
+	for _, name := range []string{`data\.json\.damaged-.*`, `data\.json`} {
+		t.Run(name, func(t *testing.T) {
+			s := damaged(t)
+			failing(t, name)
+			disk := files(t, s)["data.json"]
+			if err := s.Restore(); err == nil || s.Broken == nil || files(t, s)["data.json"] != disk {
+				t.Error(err, s.Broken)
+			}
+		})
+	}
+
+	// A backup without one is taken byte for byte.
+	s = linked(t)
+	old := `{"version":3,"stocks":["sh600000"]}`
+	os.WriteFile(s.Backup(), []byte(old), 0o600)
+	os.WriteFile(filepath.Join(s.Dir(), "data.json"), []byte("{"), 0o600)
+	if err := Open(s.Dir()).Restore(); err != nil || files(t, s)["data.json"] != old {
+		t.Fatal(err, files(t, s)["data.json"])
 	}
 }

@@ -127,6 +127,12 @@ type app struct {
 
 	reviews reviewsState
 	account accounts
+	sync    syncing
+	screen  syncScreen
+	// swapped counts the times the sync has changed the lists.
+	swapped *ui.Signal[int]
+	// rowHolds numbers the rows made, for rowHold.
+	rowHolds int
 
 	kline klines
 	drawn *ui.Signal[int] // of the candles taken in
@@ -173,6 +179,9 @@ func newApp(quotes *quote.Store, data *store.Store) *app {
 		fetching:     map[string]bool{}, slot: make(chan struct{}, 1), abbrTried: map[string]bool{},
 		reviews: newReviews(filepath.Join(data.Dir(), "reviews")),
 		account: newAccounts(),
+		sync:    newSyncing(),
+		screen:  newSyncScreen(),
+		swapped: ui.NewSignal(0),
 	}
 	if data.Broken != nil {
 		a.problem.Set(saying(data.Broken))
@@ -207,6 +216,8 @@ func (a *app) unnamed() store.Data {
 	data := a.saved.Get()
 	data.Aliases = nil
 	data.Sort = "" // read through by, or the head is made anew with the window
+	// Nothing shows these, and they change with a save or with the sync.
+	data.Fresh, data.Link = false, ""
 	return data
 }
 
@@ -387,6 +398,8 @@ func (a *app) pace(now time.Time) time.Duration {
 
 // tick fetches and sets the time of the next one.
 func (a *app) tick() {
+	// Also after a sleep, which timers do not count.
+	a.syncSoon()
 	if a.timer == nil {
 		return // not running, as in most tests
 	}
@@ -419,11 +432,13 @@ func (a *app) tick() {
 
 // restore goes back to the backup of a data file that cannot be taken.
 func (a *app) restore() {
+	a.syncReplacing()
 	if err := a.data.Restore(); err != nil {
 		a.edit.note.Set(saying(err))
 		return
 	}
 	a.unsaved = false
+	a.syncSaved()
 	a.problem.Set(nil)
 	a.saved.Set(a.data.Clone())
 	a.undo.Set(nil)
@@ -513,7 +528,7 @@ func (a *app) togglePanel() {
 	w := a.panel
 	w.OnClosed(func() {
 		if a.panel == w {
-			a.panel, a.side.inside = nil, false
+			a.panel, a.side.inside, a.side.pressed = nil, false, false
 			a.edit.choosing.Set(false)
 		}
 	})
@@ -543,12 +558,14 @@ func (a *app) open() {
 		})
 		a.window.OnClosed(func() {
 			a.window, a.sort.inside, a.listOn = nil, false, false
+			a.sort.held, a.sort.pressed = false, false
+			a.syncWindowClosed()
 			a.dropReviews()
 			a.closeDetail()
 		})
 		// Back from minimised, or from being hidden, by whatever way.
-		a.window.OnShow(func() { a.retry(&a.sort) })
-		a.window.OnRestore(func() { a.retry(&a.sort) })
+		a.window.OnShow(func() { a.retry(&a.sort); a.syncOpened() })
+		a.window.OnRestore(func() { a.retry(&a.sort); a.syncOpened() })
 		// They may have been written in the meantime.
 		a.window.OnFocus(a.focused)
 		a.edit.period.Set(live)
@@ -567,6 +584,7 @@ func (a *app) open() {
 	mygo.App.Focus() // an app without a Dock icon stays behind otherwise
 	a.fetchSeries()
 	a.fetchCandles() // back in sight, it need not wait for the next quotes
+	a.syncOpened()
 }
 
 // focused is the main window taking the keyboard.
@@ -647,6 +665,9 @@ func (a *app) applyLook() {
 		a.forgetNotices()
 		a.forgetReviews()
 		a.cancelSignIn()
+	}
+	if a.look().Veiled {
+		a.closeSyncScreen()
 	}
 	// A field filled in while not veiled would stay readable.
 	a.edit.naming.Set(false)
@@ -814,6 +835,8 @@ func (a *app) ready() {
 
 // quit keeps what is only in memory.
 func (a *app) quit() {
+	a.closeSyncDelete()
+	a.stopSync()
 	a.flush()
 	a.keepMinutes()
 	a.keepFloat()

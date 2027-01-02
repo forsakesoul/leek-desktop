@@ -91,7 +91,13 @@ func (a *app) reviewDialogBody(l look.Look, d *reviewDialog) {
 	switch d.kind {
 	case dialogNotice:
 		title(w.NoticeTitle)
-		ui.Text(w.NoticeBody)
+		if a.syncWords(l) {
+			for _, line := range l.ReviewNotice() {
+				ui.Text(line)
+			}
+		} else {
+			ui.Text(w.NoticeBody)
+		}
 		ui.Text(w.NoticeApps).Style(muted)
 		buttons(func() {
 			cancel()
@@ -313,6 +319,10 @@ func (a *app) reviewList(c *ui.Context, l look.Look, wide bool) {
 			case a.filtered():
 				empty = w.NoMatch
 			default:
+				if a.syncWords(l) {
+					a.noReview(l)
+					return
+				}
 				empty = w.Empty
 			}
 			ui.Text(empty).Style(muted, s.Padding(18))

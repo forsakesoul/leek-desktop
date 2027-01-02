@@ -46,11 +46,13 @@ func (a *app) expireUndo() {
 // or an import. A copy named after kind is kept, and on an error nothing has
 // changed.
 func (a *app) replace(kind string, edit func(*store.Data)) error {
+	a.syncReplacing()
 	added, err := a.data.Replace(kind, edit)
 	if err != nil {
 		return err
 	}
 	a.unsaved = false
+	a.syncSaved()
 	a.problem.Set(nil)
 	// Before anything looks at the prices: see Forget.
 	a.quotes.Forget(added)
@@ -90,7 +92,7 @@ func (a *app) exportBackup() {
 	a.picking = true
 	go func() {
 		path, err := askSave(options)
-		refused := err == nil && a.protected(path)
+		refused := err == nil && a.protectedSave(path)
 		if err == nil && path != "" && !refused {
 			err = store.ExportFile(path, b)
 		}
